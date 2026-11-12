@@ -54,11 +54,11 @@ echo.
 
 REM ── 1) Visual C++ 2015-2019 재배포 패키지 (필수) ─────────────
 echo  [1/4] Visual C++ 2015-2019 재배포 패키지 (x64)
-if not exist "%SRC%\vc_redist.x64.exe" goto NOVC
-call :RUN "%SRC%\vc_redist.x64.exe" /install /quiet /norestart
+if not exist "%SRC%\vc_redist_2019_14.29.30157_x64.exe" goto NOVC
+call :RUN "%SRC%\vc_redist_2019_14.29.30157_x64.exe" /install /quiet /norestart
 goto VCDONE
 :NOVC
-echo      ★파일 없음: vc_redist.x64.exe
+echo      ★파일 없음: vc_redist_2019_14.29.30157_x64.exe
 echo        인터넷 되는 PC 에서 윈도우7_설치본_받기.bat 을 먼저 실행하세요.
 set "FAIL=1"
 :VCDONE

@@ -151,7 +151,7 @@ def scan(root: Path):
         files += 1
         hits = []
         for (kind, dll), fns in imp.items():
-            if kind != "import":                         # 지연로드는 실행 시점 조회 → Win7 무해
+            if kind != "import":                         # 지연로드는 호출 경로에 따라 실기 확인 필요
                 continue
             for f in fns:
                 since = WIN8_PLUS.get(f.lower())
@@ -190,8 +190,7 @@ def main():
         print("    해당 패키지의 버전을 낮춰 다시 빌드하세요.")
         print("    (예: torch 는 2.3.1 이하 — 2.4.1 은 CreateFile2 를 정적 임포트합니다)")
     else:
-        print("\n✅ 정적 임포트에서 Windows 8+ 전용 API 를 쓰는 파일이 없습니다.")
-        print("   → DLL 로딩 단계는 통과할 것으로 보입니다.")
+        print("\n검사 완료된 파일에서는 알려진 Windows 8+ 전용 정적 API가 발견되지 않았습니다.")
 
     # UCRT 가 앱 폴더에 들어 있는지(윈도우7 에서 KB2999226 없이 돌리려면 필요)
     ucrt = sorted(root.glob("api-ms-win-crt-*.dll"))
@@ -216,7 +215,8 @@ def main():
     if a.json:
         Path(a.json).write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\nJSON 저장: {a.json}")
-    return 1 if r["problems"] else 0
+    # An unreadable/malformed native DLL must not produce a successful build.
+    return 2 if r["skipped"] else 1 if r["problems"] else 0
 
 
 if __name__ == "__main__":

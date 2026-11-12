@@ -52,6 +52,23 @@ class UIScriptSyntaxTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires SpiderMonkey gjs')
+    def test_html_escaping_accepts_numeric_process_steps(self):
+        source = (Path(__file__).resolve().parents[1] / 'src/app/static/index.html').read_text()
+        helper = re.search(r'^const esc = .+;$', source, re.M).group(0)
+        checks = """
+for (var pair of [[0,'0'],[3,'3'],[1.25,'1.25'],[null,''],[undefined,''],[false,'false']]) {
+  if (esc(pair[0])!==pair[1]) throw Error('numeric or missing value handling');
+}
+if (esc('<sensor & "value">')!=='&lt;sensor &amp; &quot;value&quot;&gt;')
+  throw Error('HTML escaping weakened');
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            check = Path(folder) / 'escaping.js'
+            check.write_text(helper + checks)
+            result = subprocess.run(['gjs', str(check)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('gjs'), 'requires SpiderMonkey gjs')
     def test_detail_basis_cancels_stale_totals_and_preserves_sensor_selection(self):
         source = (Path(__file__).resolve().parents[1] / 'src/app/static/index.html').read_text()
         begin = source.index('var DETAIL_SELECTION=null,')

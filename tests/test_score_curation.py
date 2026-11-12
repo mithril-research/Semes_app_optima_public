@@ -43,10 +43,48 @@ var mixedRef=ref.concat(ref.map(p=>Object.assign({},p,{tool:'OTHER',wafer_id:'ot
 var mixed=detectReferenceMeanSensors(mixedRows,mixedPoints,mixedBaseline,mixedRef,'process');assert(mixed.sensors[0].outliers.length===6&&mixed.sensors[0].outliers.every(o=>o.index<6),'each group uses its own reference distribution');
 var source={},a=cachedCurationAnalysis(source,selected,shifted,{points:ref,rows:baseline});
 assert(a.auto.sensors[0].outliers.length===6,'reference enters cached analysis');
-assert(!cachedCurationAnalysis(source,selected,shifted,null).auto.best,'missing reference never falls back to selected mean');
+assert(!cachedCurationAnalysis(source,selected,shifted,null).auto.best,'constant selected population has no self-mean outlier');
 assert(cachedCurationAnalysis(source,selected,shifted,{points:ref,rows:baseline})===a,'unchanged reference cache reused');
 var changed=baseline.slice();changed[0]=row(100);assert(cachedCurationAnalysis(source,selected,shifted,{points:ref,rows:changed})!==a,'changed reference measurements invalidate cache');
 assert(cachedCurationAnalysis(source,selected,shifted,{points:ref,rows:baseline})!==a,'restoring replaced row recalculates cached result');
+""")
+
+    def test_self_baseline_is_grouped_and_uses_measured_phase_mean(self):
+        self.check_js("""
+function sensorTrendEquipment(p){return p.tool;}
+function dispFirstOn(){return true;}
+var points=series(Array(24).fill(.2)),rows=points.map((p,i)=>({valve_phases:{version:2,status:'ok',steps:{process:[0,1,2]}},sensor_metrics:{mean:{sensor:{1:10,2:i===23?210:10}},count:{sensor:{1:1,2:3}}}}));
+var result=cachedCurationAnalysis({},points,rows,null),item=result.auto.sensors[0];
+assert(item.outliers.length===1&&item.outliers[0].index===23,'no-reference analysis detects its own isolated outlier');
+assert(item.outliers[0].value===160,'phase mean weights raw sample counts and excludes step zero');
+assert(item.outliers[0].baselineMean===16.25,'baseline uses all eligible wafers in selected range');
+var other=points.map(p=>Object.assign({},p,{tool:'OTHER'})),otherRows=rows.map(r=>({valve_phases:r.valve_phases,sensor_metrics:{mean:{sensor:{1:1000,2:1000}},count:r.sensor_metrics.count}}));
+var mixed=cachedCurationAnalysis({},points.concat(other),rows.concat(otherRows),null);
+assert(mixed.auto.sensors[0].outliers.length===1&&mixed.auto.sensors[0].outliers[0].index===23,'different tool offsets cannot mask or invent outliers');
+assert(!detectSelectedAutoPhase(rows.slice(0,4),points.slice(0,4)).results.some(r=>r.result.tested),'self baseline still needs five valid wafers');
+rows[23].sensor_metrics.count.sensor[2]=null;
+assert(!cachedCurationAnalysis({},points,rows,null).auto.best,'missing counts do not invent an unweighted outlier');
+""")
+
+    def test_reference_outliers_keep_exact_identity_after_first_wafer_filter(self):
+        self.check_js("""
+function sensorTrendEquipment(p){return p.tool;}
+function dispFirstOn(){return false;}
+function row(v){return {valve_phases:{version:2,status:'ok',steps:{process:[1],supply:[1]}},sensor_metrics:{mean:{sensor:{1:v}}}};}
+var selected=series([.2,.2,.2,.2],{tool:'A'});
+selected[0].lot_first=true;selected[2].tool='B';selected[3].recipe='different';
+var ref=series(Array(6).fill(.2),{tool:'A'}).map((p,i)=>Object.assign({},p,{wafer_id:'ref'+i}));
+var refs=ref.concat(ref.map(p=>Object.assign({},p,{tool:'B'})),ref.map(p=>Object.assign({},p,{recipe:'different'})));
+var baseline=ref.map(()=>row(10)).concat(ref.map(()=>row(100)),ref.map(()=>row(100)));
+var rows=selected.map(()=>row(100)),source={};
+var analysis=cachedCurationAnalysis(source,selected,rows,{points:refs,rows:baseline});
+analysis.auto.sensors.forEach(item=>{
+ assert(item.outliers.length===1,'each phase detects only the correct equipment/recipe wafer');
+ var o=item.outliers[0];assert(o.index===1&&o.waferKey===curationWaferKey(selected[1]),'filtered analysis index maps to exact plotted identity');
+ assert(o.value===100&&o.baselineMean===10,'detected value and own baseline preserved');
+});
+assert(analysis.auto.sensors.length===2,'both phases checked');
+assert(cachedCurationAnalysis(source,selected,rows,{points:refs,rows:baseline}).auto.sensors.every(item=>item.outliers[0].index===1),'cache reuse never shifts anomaly index again');
 """)
 
     def test_selected_sensor_priority_uses_mean_outlier_strength(self):

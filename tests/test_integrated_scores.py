@@ -101,6 +101,9 @@ def test_no_chamber_fallback_and_digest_change(tmp_path):
     root=tmp_path/"step";make_step(root)
     before=scoring.artifact_digest(root)
     meta=root/"step_time_meta.json";meta.write_text(meta.read_text()+" ")
+    assert scoring.artifact_digest(root)==before  # JSON whitespace is not an inference change.
+    document=json.loads(meta.read_text());document['models']['all']['threshold'] *= 1.1
+    meta.write_text(json.dumps(document))
     assert scoring.artifact_digest(root)!=before
 
 
@@ -147,7 +150,7 @@ def test_server_result_keeps_unrounded_tcn_component(tmp_path):
         _weighted_score_for_rec=lambda rec:None,_chamber=lambda wid:"DSV1",
         _lot_of=lambda wid:"lot",_end_ts_and_date=lambda wid:("2026-10-30", "2026-10-30"),
         _ntp_from_rec=lambda rec:12,_recipe_threshold=lambda wid:("29a",.12456789),
-        _load_app_config=lambda:{})
+        _load_app_config=lambda:{},_auxiliary_config=lambda:{})
     exec(compile(ast.Module(body=[node],type_ignores=[]),"<server-result>","exec"),ns)
     result=ns["_result_for"]({"wafer_id":"wafer"})
     assert result["score"]==.99
@@ -247,7 +250,7 @@ def test_cylinder_group_specific_fallback_and_package_escape(tmp_path):
     assert scoring.cylinder_package(candidates,sample())==parent
 
 
-def test_scaling_error_isolated_and_history_invalidated(tmp_path,monkeypatch):
+def test_scaling_error_isolated_and_history_preserved(tmp_path,monkeypatch):
     parent=tmp_path/"보조모델/실린더";make_cylinder(parent)
     make_step(tmp_path/"보조모델/스텝시간/DSV2")
     monkeypatch.setattr(scoring.sd,"read_process_file",lambda path:sample().frame)
@@ -265,10 +268,10 @@ def test_scaling_error_isolated_and_history_invalidated(tmp_path,monkeypatch):
     path=parent/"golden_meta.json";meta=json.loads(path.read_text())
     meta["models"]["all"].update(scaling_info(denominator=0));path.write_text(json.dumps(meta))
     failed=scoring.inspect(source,result,tmp_path,{})
-    assert not failed["cylinder"]["available"]
+    assert failed["cylinder"]["available"] and not failed["cylinder"]["scaling_applied"]
     assert failed["tcn"]["available"] and failed["step_time"]["available"]
-    assert "scaling" in failed["cylinder"]["reason"]
-    assert scoring.current_components(saved,scoring.versions(tmp_path,{})["DSV2"])["cylinder"]["current_model_status"]=="different"
+    assert "정규화" in failed["cylinder"]["normalization_reason"]
+    assert scoring.current_components(saved,scoring.versions(tmp_path,{})["DSV2"])["cylinder"]["current_model_status"]=="current"
 
 
 def test_archive_endpoint_uses_same_contract_check(tmp_path):
@@ -278,7 +281,7 @@ def test_archive_endpoint_uses_same_contract_check(tmp_path):
     node.decorator_list=[]
     meta={"chamber":"DSV2","ratio_thr":.5,"score_components":{"cylinder":{
         "available":True,"ratio":2,"artifact_digest":"old"}}}
-    ns=dict(ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{},
+    ns=dict(ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{},_auxiliary_config=lambda:{},
             _load_archive=lambda *args:{"meta":meta})
     exec(compile(ast.Module(body=[node],type_ignores=[]),"<archive>", "exec"),ns)
     response=ns["api_archive_score_components"]("2026-11-03","wafer")
@@ -375,3 +378,32 @@ def test_zero_threshold_scaling_contract():
     assert scoring.scale_cylinder_ratio(float("inf"),info)==(float("inf"),True)
     info["combined_score_scaling"]["denominator"]=0
     with pytest.raises(ValueError):scoring.scale_cylinder_ratio(float("inf"),info)
+
+
+@pytest.mark.parametrize('actual,expected_missing,expected_extra', [
+    ([0, 1, 1, 0], '[2]', '[]'),
+    ([0, 1, 2, 3, 0], '[]', '[3]'),
+    ([0, 1, 3, 0], '[2]', '[3]'),
+    ([0, 0, 0, 0], '[1, 2]', '[]'),
+])
+def test_cylinder_mismatch_reports_exact_step_sets(tmp_path, actual, expected_missing, expected_extra):
+    root = tmp_path/'cylinder'; make_cylinder(root)
+    current = sample(); current.frame = current.frame.iloc[:len(actual)].copy()
+    current.frame['ProcessStep'] = actual
+    with pytest.raises(ValueError) as error:
+        scoring.cylinder_score(root, current)
+    message = str(error.value)
+    assert '실린더 모델 스텝 구성 불일치' in message
+    assert '그룹 all' in message and '모델 스텝 [1, 2]' in message
+    assert '로그 스텝 '+str(sorted(set(actual)-{0})) in message
+    assert '누락 '+expected_missing in message and '추가 '+expected_extra in message
+
+
+def test_cylinder_boundary_steps_are_ignored_but_model_step_zero_is_rejected(tmp_path):
+    root = tmp_path/'cylinder'; make_cylinder(root)
+    assert scoring.cylinder_score(root, sample())['available']
+    path = root/'golden_meta.json'; meta = json.loads(path.read_text())
+    meta['models']['all']['step_lengths']['0'] = 4
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match='모델 설정에 스텝 0 포함'):
+        scoring.cylinder_score(root, sample())

@@ -21,6 +21,7 @@ Win10 용(io_console_webview.spec)과 **별도 파일로 관리한다.** 섞으�
 결과:  dist/ChamberInspect_WIN7/ChamberInspect.exe
 """
 import os
+import sys
 
 from PyInstaller.utils.hooks import collect_all
 
@@ -29,7 +30,16 @@ PKG_DIR = os.path.dirname(APP_DIR)                       # src/
 PKG_NAME = os.path.basename(PKG_DIR)                     # 저장소에선 src, 배포본에선 src
 ROOT = os.path.dirname(PKG_DIR)
 
+# Pin reviewed app-local VC DLLs instead of whichever version is installed on
+# the build PC. In particular, never ship a host MSVCP140 that imports CreateFile2.
+sys.path.insert(0, APP_DIR)
+from win7_vc_runtime import prepare_runtime, pin_binary_table
+_vc_directory = os.path.join(ROOT, 'build', 'win7_vc_runtime')
+_vc_runtime = prepare_runtime(ROOT, _vc_directory, sys.base_prefix)
+print('[spec] Win7 VC runtime sources pinned:', _vc_runtime)
+
 datas, binaries, hiddenimports = [], [], []
+datas.append((os.path.join(_vc_directory, 'runtime_manifest.json'), '.'))
 
 UI_MODE = os.environ.get("IO_WES7_UI", "webview").strip().lower()
 WEBVIEW = UI_MODE != "browser"
@@ -175,6 +185,10 @@ a = Analysis(
               + ([] if WEBVIEW else ["webview", "pywebview", "clr", "pythonnet", "clr_loader"])),
     noarchive=False,
 )
+# Analysis may discover additional runtime copies via pandas, sklearn or PATH.
+# Apply the selection after dependency discovery, at every packaged destination.
+a.binaries = pin_binary_table(a.binaries, _vc_runtime)
+a.datas = pin_binary_table(a.datas, _vc_runtime, ensure_root=False)
 pyz = PYZ(a.pure)
 
 exe = EXE(

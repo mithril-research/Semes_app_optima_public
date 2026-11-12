@@ -18,6 +18,7 @@ def _fingerprint():
     root = Path(sys.executable).resolve().parent if frozen else Path(__file__).resolve().parents[1]
     pkg = Path(getattr(sys, "_MEIPASS", root)) / "src" if frozen else root
     files = [("static/index.html", pkg / "app" / "static" / "index.html")]
+    files.extend(("static/" + path.name, path) for path in (pkg / "app" / "static").glob("*.js"))
     if frozen:
         files.append(("executable", Path(sys.executable)))
     else:
@@ -102,7 +103,8 @@ class FreshUIResponses:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        dynamic = path in ("/", "/static/index.html") or path.startswith("/api/")
+        dynamic = (path in ("/", "/static/index.html") or path.startswith("/api/")
+                   or (path.startswith("/static/") and path.endswith(".js")))
         if scope["type"] != "http" or not dynamic:
             await self.app(scope, receive, send)
             return

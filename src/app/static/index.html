@@ -764,8 +764,10 @@ try{document.documentElement.dataset.theme=localStorage.getItem('optima-theme')=
   </div>
 </div>
 <div class="view" id="view-full-analysis">
+  <header>
+    <div><h1>전체분석</h1></div>
+  </header>
   <div class="fa-main">
-    <h2>전체분석</h2>
     <p class="muted">센서 공정 평균·공정 소요시간을 보고, 선택기간과 REF를 나란히 비교합니다.</p>
     <div id="fullAnalysisApp"></div>
   </div>
@@ -831,6 +833,7 @@ try{document.documentElement.dataset.theme=localStorage.getItem('optima-theme')=
     <div id="dRca" class="hide" style="margin:2px 0 12px;padding-top:8px;border-top:1px dashed var(--line)"></div>
     <!-- ★ 웨이퍼 누적오차 카드는 제거(사용자 요청) — 개별 센서만 남긴다.
          요약은 '문제 스텝' 기준으로 이 카드 설명 바로 아래에 둔다. -->
+    <div id="dAuxModels"></div>
     <div class="imgcard"><h3>센서별 이상 점수<button class="qbtn" type="button" onclick="event.stopPropagation();openHelp('sensor')" title="0~2 눈금 — 계산 방식 보기">?</button></h3>
       <div id="dSensors"></div></div>
   </div>
@@ -1064,7 +1067,7 @@ try{document.documentElement.dataset.theme=localStorage.getItem('optima-theme')=
 </div>
 
 <div class="view" id="view-settings">
-  <div class="muted" style="font-size:12px;margin-bottom:16px">앱 배포 버전: <strong>4.0</strong></div>
+  <div class="muted" style="font-size:12px;margin-bottom:16px">앱 배포 버전: <strong>4.2</strong></div>
 
   <div class="panel">
     <h2>검사 모델</h2>
@@ -1376,8 +1379,8 @@ let monthStartMode='default',monthStartDay=13;
 function monthStartQuery(){return '&month_start_day='+(monthStartMode==='custom'?monthStartDay:1);}
 let drillStepMin=5;   // 클릭한 타일(버킷)의 시간 폭(분) — 드릴 그래프 X축 계산용
 // 산점도 챔버별 고정 색 팔레트(DSV1~6). 미상/기타는 회색. 정상/불량은 진하기(fill-opacity)로 구분.
-var CHAMBER_COLORS={dsv1:'#ef6868',dsv2:'#f29a56',dsv3:'#dfb94f',dsv4:'#00bd94',dsv5:'#258cff',dsv6:'#ab84f5'};
-function chamberColor(ch){ return CHAMBER_COLORS[String(ch||'').toLowerCase()]||'#7b8aa0'; }
+var CHAMBER_COLORS={dsv1:'#e11414',dsv2:'#e8730c',dsv3:'#c9a300',dsv4:'#2e9e73',dsv5:'#2b7fc4',dsv6:'#8b5cf6'};
+function chamberColor(ch){ return CHAMBER_COLORS[String(ch||'').trim().toLowerCase()]||'#7b8aa0'; }
 function color(d){
   const t=Math.max(0,Math.min(1,(Number(d)||0)/8));      // NaN/undefined → 0(무색 rgb 방지)
   const s=[[63,185,140],[224,165,61],[224,90,90]];let c;
@@ -2957,20 +2960,16 @@ function scSensorScorePut(key,scores){
 var INTEGRATED_SCORE_MODE='original';
 function componentRatio(c){return c&&c.ratio_infinite===true?Infinity:c&&c.ratio;}
 function componentHasRatio(c){return !!c&&(c.ratio_infinite===true||Number.isFinite(c.ratio));}
-function scoreText(v){return v===Infinity?'∞ · 임계값 0 초과':flr2(v);}
+function scoreText(v){return v===Infinity?'∞ · 임계값 0 초과':v==null?'자료 없음':flr2(v);}
+function normalizedComponentRatio(c){if(!c||!c.available||c.scaling_applied!==true)return null;return c.normalized_ratio_infinite===true?Infinity:Number.isFinite(c.normalized_ratio)?c.normalized_ratio:null;}
+function modelScoreTooltip(c){return '정규화 점수: '+scoreText(normalizedComponentRatio(c))+' · 원래 비율: '+scoreText(c&&(c.raw_ratio_infinite?Infinity:c.raw_ratio!=null?c.raw_ratio:componentRatio(c)))+(c&&(c.normalization_reason||c.reason)?' · '+(c.normalization_reason||c.reason):'');}
 
 function integratedPoint(p,selected,bands){
   bands=bands||((typeof SC_RULE!=='undefined'&&SC_RULE&&SC_RULE.bands)||{warn:2,crit:3});
-  var components=p.score_components||{},saved=components.integrated;
-  if(saved&&saved.stored_result&&componentHasRatio(saved)){
-    var storedValues={},storedMissing={};['tcn','step_time','cylinder'].forEach(function(k){var c=components[k];if(c&&c.available&&componentHasRatio(c))storedValues[k]=componentRatio(c);else storedMissing[k]=c&&c.reason||'저장 결과 없음';});
-    var storedRatio=componentRatio(saved);
-    return Object.assign({},p,{ratio:storedRatio,ratio_x:storedRatio,_integrated:Object.assign({},saved,{ratio:storedRatio,ratios:storedValues,missing_models:storedMissing}),band:storedRatio>=Number(bands.crit||3)?'crit':storedRatio>=Number(bands.warn||2)?'warn':storedRatio>=1?'caution':'ok',verdict:storedRatio>=1?'NG':'OK'});
-  }
-  var tc=selected?p.ratio:(p.ratio_x!=null?p.ratio_x:p.ratio_thr!=null?p.ratio_thr:p.ratio),values={},missing={};if(tc!=null&&Number.isFinite(Number(tc)))values.tcn=Number(tc);else missing.tcn='선택 TCN 점수 없음';
-  ['step_time','cylinder'].forEach(function(name){var c=components[name];if(c&&c.available&&componentHasRatio(c))values[name]=componentRatio(c);else missing[name]=c&&c.reason||'과거 이력: 보조 점수 없음';});
-  var names=Object.keys(values).filter(function(k){return values[k]===Infinity||Number.isFinite(values[k]);}),winner=names.sort(function(a,b){return values[b]-values[a];})[0],value=values[winner];
-  return Object.assign({},p,{ratio:value,ratio_x:value,_integrated:{ratio:value,source_model:winner,ratios:values,missing_models:missing},band:value>=Number(bands.crit||3)?'crit':value>=Number(bands.warn||2)?'warn':value>=1?'caution':'ok',verdict:value>=1?'NG':'OK'});
+  var components=p.score_components||{},values={},missing={};
+  ['tcn','step_time','cylinder'].forEach(function(k){var c=components[k],v=normalizedComponentRatio(c);if(v!==null)values[k]=v;else missing[k]=c&&(c.normalization_reason||c.reason)||'정규화 정보 없음';});
+  var names=Object.keys(values),winner=names.sort(function(a,b){return values[b]-values[a];})[0],value=winner?values[winner]:null;
+  return Object.assign({},p,{ratio:value,ratio_x:value,_integrated:{ratio:value,source_model:winner,ratios:values,missing_models:missing,score_basis:'train_normal_normalized'},band:value===null?'na':value>=Number(bands.crit||3)?'crit':value>=Number(bands.warn||2)?'warn':value>=1?'caution':'ok',verdict:value===null?'NA':value>=1?'NG':'OK'});
 }
 function storedComponentNotice(component){
   return component&&component.stored_result?(component.current_model_reason||'검사 당시 저장 결과'):'';
@@ -2983,9 +2982,15 @@ function auxiliaryMissingDetail(missing){
   var labels={tcn:'TCN',step_time:'스텝시간',cylinder:'실린더'};
   return Object.keys(missing).map(function(k){return (labels[k]||k)+': '+missing[k];}).join('\n');
 }
+function scoreMissingToggle(label,reasons,owner,field){
+  var details=document.createElement('details');details.className='score-missing-toggle muted';details.style.cssText='margin:8px 0;padding:6px 10px;border:1px solid var(--line,#dbe4ef);border-radius:8px;font-size:12px';
+  var summary=document.createElement('summary');summary.textContent=label;summary.style.cssText='cursor:pointer;font-weight:600';details.appendChild(summary);
+  var content=document.createElement('div');content.className='score-missing-reasons';content.style.cssText='margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere';content.textContent=reasons;details.appendChild(content);
+  details.open=!!(owner&&owner[field]);content.hidden=!details.open;details.addEventListener('toggle',function(){content.hidden=!details.open;if(owner&&details.isConnected)owner[field]=details.open;});return details;
+}
 function integratedTooltip(p){
   if(!p._integrated)return '';
-  return '\n'+(p._integrated.stored_result?'검사 당시 통합 점수: ':'통합: ')+scoreText(p._integrated.ratio)+' · 최대 모델: '+p._integrated.source_model+'\n'+Object.keys(p._integrated.ratios).map(function(k){return k+': '+scoreText(p._integrated.ratios[k]);}).join(' · ')+'\n'+['step_time','cylinder'].map(function(k){return storedComponentNotice((p.score_components||{})[k]);}).filter(Boolean).join(' · ')+'\n'+Object.keys(p._integrated.missing_models).map(function(k){return '미적용 '+k+': '+p._integrated.missing_models[k];}).join(' · ');
+  return '\n정규화 종합 점수: '+scoreText(p._integrated.ratio)+' · 최대 모델: '+(p._integrated.source_model||'없음')+'\n'+['tcn','step_time','cylinder'].map(function(k){return k+': '+modelScoreTooltip((p.score_components||{})[k]);}).join('\n');
 }
 var SC_SENSOR_VIEW_STATE=null; // Keep selection across tab refreshes, reset on model change.
 
@@ -3168,10 +3173,10 @@ function scMountSteps(box,d,opts){
   calculationToggle.open=!!state.calculationControlsOpen;
   calculationToggle.addEventListener('toggle',function(){if(calculationToggle.isConnected)state.calculationControlsOpen=calculationToggle.open;});
 
-  var auxStatus=document.createElement('span');auxStatus.className='auxiliary-model-status muted';bar.prepend(auxStatus);
-  var missingAux={};(source.points||[]).forEach(function(p){['step_time','cylinder'].forEach(function(k){var c=(p.score_components||{})[k];if(!c||!c.available||!componentHasRatio(c)){if(!missingAux[k])missingAux[k]=new Set();missingAux[k].add(c&&c.reason||'보조 점수 없음');}});});
+  var auxStatus=document.createElement('div');auxStatus.className='auxiliary-model-status';bar.prepend(auxStatus);
+  var missingAux={};(source.points||[]).forEach(function(p){['step_time','cylinder'].forEach(function(k){var c=(p.score_components||{})[k];if(normalizedComponentRatio(c)===null){if(!missingAux[k])missingAux[k]=new Set();missingAux[k].add(c&&(c.normalization_reason||c.reason)||'정규화 정보 없음');}});});
   Object.keys(missingAux).forEach(function(k){missingAux[k]=Array.from(missingAux[k]).join(' / ');});
-  auxStatus.textContent=auxiliaryMissingText(missingAux);auxStatus.title=auxiliaryMissingDetail(missingAux);
+  if(Object.keys(missingAux).length)auxStatus.appendChild(scoreMissingToggle('점수 미적용 사유 · '+auxiliaryMissingText(missingAux).replace('미적용: ',''),auxiliaryMissingDetail(missingAux),state,'missingReasonsOpen'));
   var status=bar.querySelector('.step-status'), options=bar.querySelector('.step-options'), sensorOptions=bar.querySelector('.calc-options');
   var appliedDraft=null;
   function draftKey(){return JSON.stringify([Array.from(options.querySelectorAll('input:checked')).map(function(c){return c.value;}),Array.from(sensorOptions.querySelectorAll('input:checked')).map(function(c){return c.value;})]);}
@@ -3255,7 +3260,7 @@ function mountTrendToggle(host,key){
 function scatterFixedYAxis(grid,title,width,height){
   var labels=grid.match(/<text\b[^>]*>[\s\S]*?<\/text>/g)||[];
   return {grid:grid.replace(/<text\b[^>]*>[\s\S]*?<\/text>/g,''),
-    axis:'<g class="sc-fixed-y-axis" role="img" aria-label="이상점수 Y축"><rect width="'+width+'" height="'+height+'" fill="var(--chart-bg)"/>'+labels.join('')+title+'</g>'};
+    axis:'<g class="sc-fixed-y-axis" role="img" aria-label="이상점수 Y축"><rect class="sc-fixed-y-background" data-axis-width="'+width+'" width="'+width+'" height="'+height+'" fill="var(--chart-bg)"/>'+labels.join('')+title+'</g>'};
 }
 function pinScatterYAxis(scroll){
   if(!scroll)return;
@@ -3267,6 +3272,9 @@ function pinScatterYAxis(scroll){
     var width=svg.getBoundingClientRect().width;
     var offset=width>0?scroll.scrollLeft*svg.viewBox.baseVal.width/width:0;
     axis.setAttribute('transform','translate('+offset+' 0)');
+    // Cover the scroll container's left padding, including fractional-pixel seams.
+    var background=axis.querySelector('.sc-fixed-y-background');
+    if(background){var scale=width>0?svg.viewBox.baseVal.width/width:1,bleed=((parseFloat(getComputedStyle(scroll).paddingLeft)||0)+1)*scale;background.setAttribute('x',-bleed);background.setAttribute('width',Number(background.getAttribute('data-axis-width'))+bleed);}
   }
   scroll.addEventListener('scroll',update,{passive:true});update();
 }
@@ -3278,7 +3286,7 @@ function mountSensorScatter(box,pts,geom){
   var controller=new AbortController();box._sensorAbort=controller;
   if(window.SEMES_EXPORT_FEATURES&&!window.SEMES_EXPORT_FEATURES.scores)return;
   var status=document.createElement('div');status.className='muted';status.style.cssText='font-size:11px;margin-top:4px';host.appendChild(status);
-  var groups={}, selected={temperature:[],pressure:[]}, scores={}, colors={}, loaded=false, loading=false;
+  var groups={}, selected={temperature:[],pressure:[]}, scores={}, loaded=false, loading=false;
   var data=box._data;
   var maxSelection=data._stepKey?data._sensorMaxSelection:null;
   var axisMax=data._sensorYMax||(data._sensorYMax={});
@@ -3297,7 +3305,7 @@ function mountSensorScatter(box,pts,geom){
       var series=selected[group].map(function(name){
         return {name:name,values:pts.map(function(p){var row=scores[p.wafer_id];var v=row&&row[name];return typeof v==='number'&&isFinite(v)?v:null;})};
       });
-      var max=3; // Score axes always show 0–3; retain original values in tooltips.
+      var max=Number(axisMax[group]);if(!isFinite(max)||max<=0)max=3; // Default display cap; original scores are unchanged.
       part.ymax.placeholder=String(max);
       var H=geom.H,top=26,bottom=38,height=H-top-bottom;
       function y(v){return top+height*(1-v/max);}
@@ -3306,11 +3314,11 @@ function mountSensorScatter(box,pts,geom){
       svg=fixedY.grid;
       var legend=[];
       series.forEach(function(line){
-        var count=0;line.values.forEach(function(v,i){if(v==null)return;count++;var p=pts[i],dim=p.lot_first&&!dispFirstOn();svg+=sensorChamberMarker(p.chamber,geom.xs[i],y(Math.max(0,Math.min(v,max))),4.2,'class="sensor-score-point" opacity="'+(dim?0.25:1)+'" fill="'+colors[line.name]+'" stroke="'+(v>max?'#0f172a':'none')+'" stroke-width="2"',String(p.chamber||'미상').toUpperCase()+' · '+line.name+'\n'+p.wafer_id+'\n'+String(p.ts||'')+'\n센서 이상점수: '+v.toFixed(4)+(p.lot_first?(dim?' · LOT 첫 장(산포 계산 제외)':' · LOT 첫 장'):'')+(v>max?' (Y축 최대값 초과)':''));});
-        legend.push('<span style="color:'+colors[line.name]+';white-space:nowrap">● '+esc(line.name)+' ('+count+'/'+pts.length+'매)</span>');
+        var count=0;line.values.forEach(function(v,i){if(v==null)return;count++;var p=pts[i],dim=p.lot_first&&!dispFirstOn();svg+=sensorChamberMarker(p.chamber,geom.xs[i],y(Math.max(0,Math.min(v,max))),4.2,'class="sensor-score-point" opacity="'+(dim?0.25:1)+'" fill="'+chamberColor(p.chamber)+'" stroke="'+(v>max?'#0f172a':'none')+'" stroke-width="2"',String(p.chamber||'미상').toUpperCase()+' · '+line.name+'\n'+p.wafer_id+'\n'+String(p.ts||'')+'\n센서 이상점수: '+v.toFixed(4)+(p.lot_first?(dim?' · LOT 첫 장(산포 계산 제외)':' · LOT 첫 장'):'')+(v>max?' (Y축 최대값 초과)':''));});
+        legend.push('<span style="white-space:nowrap">'+esc(line.name)+' ('+count+'/'+pts.length+'매)</span>');
       });
       svg+=geom.xlab+fixedY.axis;
-      part.rows.innerHTML=sensorChamberLegend(pts)+(geom.compact?'':'<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;margin:4px 0">'+legend.join('')+'</div>')
+      part.rows.innerHTML=sensorChamberLegend(pts,false,true)+(geom.compact?'':'<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;margin:4px 0">'+legend.join('')+'</div>')
         +'<div class="sc-scroll" style="border:1px solid var(--line-soft);border-radius:14px;background:var(--chart-bg);padding:8px 6px;box-shadow:0 1px 3px rgba(30,41,59,.04);overflow-x:auto">'
         +'<svg viewBox="0 0 '+geom.W+' '+H+'" style="'+(geom.needScroll?'width:'+geom.W+'px;min-width:'+geom.W+'px':'width:100%')+';height:auto;display:block">'+svg+'</svg></div>';
       var sc=part.rows.querySelector('.sc-scroll');sc.scrollLeft=box.querySelector('.sc-scroll').scrollLeft;pinScatterYAxis(sc);scrollSync(sc);
@@ -3348,19 +3356,22 @@ function mountSensorScatter(box,pts,geom){
   (async function(){
     try{
       var r=await fetch('/api/sensors',{signal:controller.signal});if(!r.ok)throw Error('센서 목록 조회 실패');var catalog=await r.json();if(!live())return;
-      var names=scSensorProcessOrder(Array.from(new Set(catalog.recon_sensors||[])).filter(function(n){return scSensorGroup(n)&&(!data._stepKey||!SC_SENSOR_VIEW_STATE.calcSensors||SC_SENSOR_VIEW_STATE.calcSensors.indexOf(n)>=0);}));colors=scSensorColors(names);
+      var names=scSensorProcessOrder(Array.from(new Set(catalog.recon_sensors||[])).filter(function(n){return scSensorGroup(n)&&(!data._stepKey||!SC_SENSOR_VIEW_STATE.calcSensors||SC_SENSOR_VIEW_STATE.calcSensors.indexOf(n)>=0);}));
       try{var saved=data._sensorSelection||{};['temperature','pressure'].forEach(function(g){selected[g]=Array.isArray(saved[g])?names.filter(function(n){return saved[g].indexOf(n)>=0&&scSensorGroup(n)===g;}):[];});}catch(e){}
       ['temperature','pressure'].forEach(function(g){
         var part=document.createElement('section');part.style.cssText='margin-top:8px;border-top:1px solid #dbe4ef;padding-top:6px';
-        part.innerHTML='<h3 style="font-size:14px;margin:4px 0">'+(g==='temperature'?'온도 센서':'압력 센서')+' 이상점수</h3><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap;font-size:12px;color:var(--txt-dim)"><label style="display:flex;gap:5px;align-items:center;white-space:nowrap">Y최대 <input class="sensor-ymax" type="number" value="3" disabled title="Y축 0~3 고정 · 3 초과 점수는 3에 표시" style="width:60px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;font-size:12px"></label><button type="button" class="btn soft sensor-yauto" disabled style="font-size:11.5px;padding:3px 8px">자동</button></div><div class="sensor-options" style="display:flex;gap:8px;flex-wrap:wrap"></div><div class="sensor-rows"></div>';host.appendChild(part);mountTrendToggle(part,'scores-'+g);
+        part.innerHTML='<h3 style="font-size:14px;margin:4px 0">'+(g==='temperature'?'온도 센서':'압력 센서')+' 이상점수</h3><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap;font-size:12px;color:var(--txt-dim)"><label style="display:flex;gap:5px;align-items:center;white-space:nowrap">Y최대 <input class="sensor-ymax" type="number" min="0.000001" step="any" value="3" aria-label="센서 산점도 Y축 최댓값" title="기본 3 · 설정한 상한을 넘는 점수는 상단에 표시" style="width:60px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;font-size:12px"></label><button type="button" class="btn soft sensor-yauto" style="font-size:11.5px;padding:3px 8px">기본 3</button><span class="sensor-yerror" role="status"></span></div><div class="sensor-options" style="display:flex;gap:8px;flex-wrap:wrap"></div><div class="sensor-rows"></div>';host.appendChild(part);mountTrendToggle(part,'scores-'+g);
         var toolbar=part.querySelector('.sensor-ymax').parentNode.parentNode;
         var scaleLabel=document.createElement('label');scaleLabel.style.cssText='display:flex;gap:5px;align-items:center;white-space:nowrap';scaleLabel.textContent='가로축 ';
         var mainScale=box.querySelector('.sc-scale'), sensorScale=mainScale.cloneNode(true);sensorScale.className='sensor-scale';sensorScale.value=mainScale.value;scaleLabel.appendChild(sensorScale);toolbar.insertBefore(scaleLabel,toolbar.firstChild);
         sensorScale.addEventListener('change',function(){mainScale.value=sensorScale.value;mainScale.dispatchEvent(new Event('change'));});
         var yin=part.querySelector('.sensor-ymax');
-        yin.value='3';
+        yin.value=isFinite(Number(axisMax[g]))&&Number(axisMax[g])>0?axisMax[g]:3;
+        function applySensorY(){var v=Number(yin.value);if(!yin.validity.valid||!yin.value.trim()||!isFinite(v)||v<=0){part.querySelector('.sensor-yerror').textContent='0보다 큰 최댓값을 입력하세요.';return;}axisMax[g]=v;part.querySelector('.sensor-yerror').textContent='';renderRows();}
+        yin.onchange=applySensorY;yin.onkeydown=function(event){if(event.key==='Enter'){event.preventDefault();applySensorY();}};
+        part.querySelector('.sensor-yauto').onclick=function(){axisMax[g]=3;yin.value='3';part.querySelector('.sensor-yerror').textContent='';renderRows();};
         groups[g]={rows:part.querySelector('.sensor-rows'),ymax:yin};var options=part.querySelector('.sensor-options');
-        names.filter(function(n){return scSensorGroup(n)===g;}).forEach(function(n){var label=document.createElement('label');label.style.cssText='display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--line);border-radius:6px;font-size:12px;cursor:pointer;color:'+colors[n];var cb=document.createElement('input');cb.type='checkbox';cb.checked=selected[g].indexOf(n)>=0;cb.onchange=function(){selected[g]=names.filter(function(n2){return scSensorGroup(n2)===g&&(n2===n?cb.checked:selected[g].indexOf(n2)>=0);});persist();renderRows();if(selected.temperature.length||selected.pressure.length)loadScores();};label.appendChild(cb);label.appendChild(document.createTextNode(' '+n));options.appendChild(label);});
+        names.filter(function(n){return scSensorGroup(n)===g;}).forEach(function(n){var label=document.createElement('label');label.style.cssText='display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--line);border-radius:6px;font-size:12px;cursor:pointer';var cb=document.createElement('input');cb.type='checkbox';cb.checked=selected[g].indexOf(n)>=0;cb.onchange=function(){selected[g]=names.filter(function(n2){return scSensorGroup(n2)===g&&(n2===n?cb.checked:selected[g].indexOf(n2)>=0);});persist();renderRows();if(selected.temperature.length||selected.pressure.length)loadScores();};label.appendChild(cb);label.appendChild(document.createTextNode(' '+n));options.appendChild(label);});
         if(!options.children.length)options.textContent='사용 가능한 센서가 없습니다.';
       });
       status.textContent='원하는 센서를 선택하면 전체 산점도와 같은 가로축 위치에 센서별 점수를 표시합니다.';renderRows();if(selected.temperature.length||selected.pressure.length)loadScores();
@@ -3437,7 +3448,7 @@ function sensorChamberDash(ch){
 function sensorChamberLegend(points,showLines,colorByChamber){
   var chambers=Array.from(new Set(points.map(function(p){return String(p.chamber||'미상').toUpperCase();}))).sort();
   if(colorByChamber)return '<div class="sensor-chamber-legend" style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin:4px 0">'+chambers.map(function(ch){return '<span data-chamber="'+esc(ch)+'"><svg width="16" height="16" style="vertical-align:middle" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="'+chamberColor(ch)+'"/></svg> '+esc(ch)+'</span>';}).join('')+'</div>';
-  return '<div class="sensor-chamber-legend" style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin:4px 0">'+chambers.map(function(ch){return '<span><svg width="16" height="16" style="vertical-align:middle">'+sensorChamberMarker(ch,8,8,5,'fill="#475569"',ch)+'</svg> '+esc(ch)+(showLines?' <svg width="40" height="12"><line x1="1" y1="6" x2="39" y2="6" stroke="#475569" stroke-width="2" stroke-dasharray="'+sensorChamberDash(ch)+'"/></svg>':'')+'</span>';}).join('')+'</div>';
+  return '<div class="sensor-chamber-legend" style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin:4px 0">'+chambers.map(function(ch){return '<span><svg width="16" height="16" style="vertical-align:middle">'+sensorChamberMarker(ch,8,8,5,'fill="'+chamberColor(ch)+'"',ch)+'</svg> '+esc(ch)+(showLines?' <svg width="40" height="12"><line x1="1" y1="6" x2="39" y2="6" stroke="'+chamberColor(ch)+'" stroke-width="2" stroke-dasharray="'+sensorChamberDash(ch)+'"/></svg>':'')+'</span>';}).join('')+'</div>';
 }
 function sensorChamberMarker(ch,x,y,r,attrs,title){
   var match=/^dsv([1-6])$/i.exec(String(ch||'')),kind=match?Number(match[1]):0;
@@ -3453,9 +3464,9 @@ function peakMovingAverageStroke(group,metric){
   var attrs=' data-chamber="'+esc(group.ch)+'" data-metric="'+metric[0]+'"';
   if(points.every(function(point){return point===points[0];})){
     var xy=points[0].split(',');
-    return '<circle class="peak-ma-single"'+attrs+' cx="'+xy[0]+'" cy="'+xy[1]+'" r="4" fill="'+metric[3]+'" fill-opacity=".75" stroke="white" stroke-width="1.5"><title>'+title+' · 연결할 서로 다른 위치가 없어 점으로 표시</title></circle>';
+    return '<circle class="peak-ma-single"'+attrs+' cx="'+xy[0]+'" cy="'+xy[1]+'" r="4" fill="'+chamberColor(group.ch)+'" fill-opacity=".75" stroke="white" stroke-width="1.5"><title>'+title+' · 연결할 서로 다른 위치가 없어 점으로 표시</title></circle>';
   }
-  return '<polyline class="peak-moving-average-line"'+attrs+' points="'+points.join(' ')+'" fill="none" stroke="'+metric[3]+'" stroke-opacity=".75" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="'+sensorChamberDash(group.ch)+'"><title>'+title+'</title></polyline>';
+  return '<polyline class="peak-moving-average-line"'+attrs+' points="'+points.join(' ')+'" fill="none" stroke="'+chamberColor(group.ch)+'" stroke-opacity=".75" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="'+({mean:'',min:'6 3',max:'2 3',std:'8 3 2 3'}[metric[0]]||'')+'"><title>'+title+'</title></polyline>';
 }
 function durationStepRange(selection){
   var text=String(selection).trim();
@@ -3767,7 +3778,7 @@ function mountStepTimeTrend(box,pts){
           var all=view.flatMap(function(p){return metrics.map(function(m){return value(p,m[0]);});}).filter(function(v){return typeof v==='number'&&isFinite(v);});
           var section=document.createElement('section');section.innerHTML='<h5 style="margin:14px 0 4px">'+esc(name)+' · 선택 통계 (왼쪽 축) / 반투명 막대: 스텝 소요시간 (오른쪽 축, 초)</h5>';container.appendChild(section);
           if(!all.length){section.insertAdjacentHTML('beforeend','<div class="muted">선택 스텝·통계 자료가 없습니다.</div>');return;}
-          section.insertAdjacentHTML('beforeend','<div class="peak-stat-legend" style="font-size:12px;display:flex;gap:12px;flex-wrap:wrap">'+metrics.map(function(m){return '<span>'+esc(m[1])+(maOn?' <span style="color:'+m[3]+'">━ 이동평균</span>':'')+'</span>';}).join('')+'</div>');
+          section.insertAdjacentHTML('beforeend','<div class="peak-stat-legend" style="font-size:12px;display:flex;gap:12px;flex-wrap:wrap">'+metrics.map(function(m){return '<span>'+esc(m[1])+(maOn?' <span style="color:#64748b">━ 이동평균</span>':'')+'</span>';}).join('')+'</div>');
           var lo=all.reduce(function(a,b){return Math.min(a,b);},Infinity),hi=all.reduce(function(a,b){return Math.max(a,b);},-Infinity),pad=Math.max((hi-lo)*.08,Math.abs(hi)*.01,.001);lo-=pad;hi+=pad;
           var savedScale=(state.peakScales||{})[name]||state.peakCommonScale||{},scaleControls=document.createElement('div');scaleControls.style.cssText='display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0';
           scaleControls.innerHTML='센서값 Y축 <input class="peak-ymin" type="number" step="any" placeholder="최솟값(자동)" aria-label="센서 피크 Y축 최솟값" style="width:110px"><input class="peak-ymax" type="number" step="any" placeholder="최댓값(자동)" aria-label="센서 피크 Y축 최댓값" style="width:110px"><input class="peak-ytick" type="number" step="any" placeholder="눈금 간격(자동)" aria-label="센서 피크 Y축 눈금 간격" style="width:110px"><button class="btn soft peak-scale-apply">스케일 적용</button><button class="btn soft peak-scale-auto">자동</button><span class="peak-scale-error" role="status"></span>';
@@ -3795,7 +3806,7 @@ function mountStepTimeTrend(box,pts){
           var clipId='peakclip'+(window.__peakClip=(window.__peakClip||0)+1);svg+='<defs><clipPath id="'+clipId+'"><rect x="'+(L-10)+'" y="'+T+'" width="'+(W-L-R+20)+'" height="'+(B-T)+'"/></clipPath></defs><g clip-path="url(#'+clipId+')">';
           for(var dk=0;dk<=4;dk++){var dy=B-(B-T)*dk/4;durationAxis+='<text x="8" y="'+(dy+4)+'" font-size="11" fill="#64748b">'+num(durationMin+(durationMax-durationMin)*dk/4)+'</text>';}
           visible.forEach(function(p,i){var seconds=duration(p);if(seconds==null||seconds<durationMin)return;var gap=Math.min(i?x(i)-x(i-1):Infinity,i+1<visible.length?x(i+1)-x(i):Infinity),width=Math.max(2,Math.min(18,isFinite(gap)?gap*.7:18)),h=(Math.min(seconds,durationMax)-durationMin)/(durationMax-durationMin)*(B-T);
-            svg+='<rect class="peak-duration-bar" data-wafer="'+esc(p.wafer_id)+'" data-seconds="'+seconds+'" x="'+(x(i)-width/2)+'" y="'+(B-Math.max(1,h))+'" width="'+width+'" height="'+Math.max(1,h)+'" fill="#64748b" fill-opacity=".22" stroke="#64748b" stroke-opacity=".35"><title>'+esc(p.wafer_id+' · '+p.ts+' · 스텝 '+step+' 소요시간 '+num(seconds)+'초')+'</title></rect>';
+            svg+='<rect class="peak-duration-bar" data-wafer="'+esc(p.wafer_id)+'" data-seconds="'+seconds+'" x="'+(x(i)-width/2)+'" y="'+(B-Math.max(1,h))+'" width="'+width+'" height="'+Math.max(1,h)+'" fill="'+chamberColor(p.chamber)+'" fill-opacity=".22" stroke="'+chamberColor(p.chamber)+'" stroke-opacity=".35"><title>'+esc(p.wafer_id+' · '+p.ts+' · 스텝 '+step+' 소요시간 '+num(seconds)+'초')+'</title></rect>';
           });
           var maStrokes='',maHits='',maCount=0,maInView=0;
           metrics.forEach(function(metric){
@@ -3972,7 +3983,7 @@ function renderSensorDifferences(box,pts,geom,individual){
   if(individual==='equipment'){
     var equipmentControls=document.createElement('div');equipmentControls.className='trend-equipment-select';markTrendOptionGroup(equipmentControls,'설비 선택');equipmentControls.style.cssText='display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0';equipmentControls.textContent='표시 설비 ';
     ['전체 선택','전체 선택 해제'].forEach(function(title,i){var button=document.createElement('button');button.type='button';button.className='btn soft';button.textContent=title;button.onclick=function(){selectedEquipment=i?[]:availableEquipment.slice();equipmentControls.querySelectorAll('input').forEach(function(cb){cb.checked=!i;});persist();render();};equipmentControls.appendChild(button);});
-    availableEquipment.forEach(function(name){var label=document.createElement('label'),cb=document.createElement('input');cb.type='checkbox';cb.value=name;cb.checked=selectedEquipment.indexOf(name)>=0;cb.onchange=function(){selectedEquipment=Array.from(equipmentControls.querySelectorAll('input:checked')).map(function(input){return input.value;});persist();render();};label.style.color=equipmentTrendColor(name);label.appendChild(cb);label.appendChild(document.createTextNode(name));equipmentControls.appendChild(label);});
+    availableEquipment.forEach(function(name){var label=document.createElement('label'),cb=document.createElement('input');cb.type='checkbox';cb.value=name;cb.checked=selectedEquipment.indexOf(name)>=0;cb.onchange=function(){selectedEquipment=Array.from(equipmentControls.querySelectorAll('input:checked')).map(function(input){return input.value;});persist();render();};label.appendChild(cb);label.appendChild(document.createTextNode(name));equipmentControls.appendChild(label);});
     host.insertBefore(equipmentControls,localControls);
   }
 
@@ -4063,11 +4074,11 @@ function renderSensorDifferences(box,pts,geom,individual){
         +'<div class="muted" style="font-size:11px">표시 '+count+' / '+groupView.length+'매'
         +(count<groupView.length?' · '+(groupView.length-count)+'매는 선택 구간 또는 센서값 없음':'')+'</div>';
       if(summary&&!window.SEMES_TREND_EXPORT)section.insertAdjacentHTML('beforeend','<div class="difference-summary" style="font-size:12px;margin:6px 0">표시된 웨이퍼 평균값의 통계 · 평균 '+number(summary.mean)+' · min '+number(summary.min)+' · max '+number(summary.max)+' · 표준편차 '+number(summary.std)+'</div>');
-      section.insertAdjacentHTML('beforeend','<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px">'+metrics.map(function(m){return '<span><span style="color:'+'#334155'+'">'+metricSymbol[m[0]]+' '+m[1]+'</span>'+(maOn?' <span class="sensor-ma-color-legend" style="color:'+m[3]+'">━ '+m[1]+' 이동평균</span>':'')+'</span>';}).join('')+'</div>');
+      section.insertAdjacentHTML('beforeend','<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px">'+metrics.map(function(m){return '<span><span style="color:'+'#334155'+'">'+metricSymbol[m[0]]+' '+m[1]+'</span>'+(maOn?' <span class="sensor-ma-color-legend" style="color:#64748b">━ '+m[1]+' 이동평균</span>':'')+'</span>';}).join('')+'</div>');
       section.insertAdjacentHTML('beforeend','<div class="sensor-chamber-legend" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px">'+Array.from(new Set(groupView.map(function(p){return p.chamber||'미상';}))).sort().map(function(ch){return '<span style="color:'+chamberColor(ch)+'">● '+esc(String(ch).toUpperCase())+'</span>';}).join('')+'</div>');
       if(individual==='equipment'){
-        section.querySelector('.sensor-chamber-legend').innerHTML=Array.from(new Set(groupView.map(sensorTrendEquipment))).sort().map(function(name){return '<span style="color:'+equipmentTrendColor(name)+'">● '+esc(name)+'</span>';}).join('');
-        section.querySelectorAll('.sensor-ma-color-legend').forEach(function(el){el.style.color='#64748b';el.textContent=' ━ 설비별 이동평균';});
+        section.insertAdjacentHTML('beforeend','<div class="muted" style="font-size:12px">설비: '+Array.from(new Set(groupView.map(sensorTrendEquipment))).sort().map(esc).join(' · ')+'</div>');
+        section.querySelectorAll('.sensor-ma-color-legend').forEach(function(el){el.style.color='#64748b';el.textContent=' ━ 챔버별 이동평균';});
       }
       var scale=scales[scaleKey]||scales.__common||{},axis=document.createElement('div');axis.style.cssText='display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;margin:6px 0';
       axis.innerHTML='Y축 <input class="diff-ymin" type="number" step="any" placeholder="최솟값(자동)" aria-label="Y축 최솟값" style="width:110px"><input class="diff-ymax" type="number" step="any" placeholder="최댓값(자동)" aria-label="Y축 최댓값" style="width:110px"><input class="diff-ytick" type="number" step="any" min="0" placeholder="눈금 간격(자동)" aria-label="Y축 눈금 간격" style="width:120px"><button class="btn soft diff-scale-apply">스케일 적용</button><button class="btn soft diff-scale-auto">자동</button><span class="diff-scale-error" role="status"></span>';
@@ -4109,7 +4120,7 @@ function renderSensorDifferences(box,pts,geom,individual){
         var dots='',averages=maOn?sensorMovingAverage(groupView,statistics.map(function(st){return st?st[metric[0]]:null;}),maMode==='all'?null:maMinutes,individual==='equipment'?'equipment':null):[];
         statistics.forEach(function(stats,i){
           if(!stats||typeof stats[metric[0]]!=='number'||!isFinite(stats[metric[0]]))return;var v=stats[metric[0]],p=groupView[i],xx=xAt(i).toFixed(2),yy=y(v).toFixed(2);
-          dots+=sensorChamberMarker(metricShape[metric[0]],xx,yy,5.5,'class="difference-wafer" data-metric="'+metric[0]+'" data-wafer="'+esc(p.wafer_id)+'" data-equipment="'+esc(sensorTrendEquipment(p))+'" data-value="'+v+'" fill="'+(individual==='equipment'?equipmentTrendColor(sensorTrendEquipment(p)):chamberColor(p.chamber))+'" stroke="white" stroke-width="1" opacity="'+(p.lot_first&&!dispFirstOn()?0.18:0.85)+'"',String(p.chamber||'미상').toUpperCase()+' · '+p.wafer_id+' · '+p.ts+' · '+metric[1]+': '+number(v)+' / '+allMetrics.filter(function(m){return typeof stats[m[0]]==='number';}).map(function(m){return m[1]+' '+number(stats[m[0]]);}).join(' / ')).replace('data-chamber="'+metricShape[metric[0]]+'"','data-chamber="'+esc(p.chamber||'미상')+'"');
+          dots+=sensorChamberMarker(metricShape[metric[0]],xx,yy,5.5,'class="difference-wafer" data-metric="'+metric[0]+'" data-wafer="'+esc(p.wafer_id)+'" data-equipment="'+esc(sensorTrendEquipment(p))+'" data-value="'+v+'" fill="'+chamberColor(p.chamber)+'" stroke="white" stroke-width="1" opacity="'+(p.lot_first&&!dispFirstOn()?0.18:0.85)+'"',String(p.chamber||'미상').toUpperCase()+' · '+p.wafer_id+' · '+p.ts+' · '+metric[1]+': '+number(v)+' / '+allMetrics.filter(function(m){return typeof stats[m[0]]==='number';}).map(function(m){return m[1]+' '+number(stats[m[0]]);}).join(' / ')).replace('data-chamber="'+metricShape[metric[0]]+'"','data-chamber="'+esc(p.chamber||'미상')+'"');
         });
         var maGroups=new Map();
         averages.forEach(function(avg,i){
@@ -4120,7 +4131,7 @@ function renderSensorDifferences(box,pts,geom,individual){
         });
         maGroups.forEach(function(group){
           var points=group.points;if(points.length===1)points=points.concat(points);
-          maLines+='<polyline class="sensor-moving-average-line" data-chamber="'+esc(group.chamber)+'" data-recipe="'+esc(group.recipe)+'" data-metric="'+metric[0]+'" points="'+points.join(' ')+'" fill="none" stroke="'+(individual==='equipment'?equipmentTrendColor(group.equipment):metric[3])+'" stroke-opacity="'+(individual==='equipment'?'.55':'.75')+'" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="'+(individual==='equipment'?({mean:'',min:'6 3',max:'2 3',std:'8 3 2 3'}[metric[0]]):sensorChamberDash(group.chamber))+'"><title>'+esc((individual==='equipment'?group.equipment+' · ':'')+String(group.chamber).toUpperCase()+' · '+group.recipe+' · '+metric[1]+' 이동평균')+'</title></polyline>';
+          maLines+='<polyline class="sensor-moving-average-line" data-chamber="'+esc(group.chamber)+'" data-recipe="'+esc(group.recipe)+'" data-metric="'+metric[0]+'" points="'+points.join(' ')+'" fill="none" stroke="'+chamberColor(group.chamber)+'" stroke-opacity="'+'.75'+'" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="'+({mean:'',min:'6 3',max:'2 3',std:'8 3 2 3'}[metric[0]])+'"><title>'+esc((individual==='equipment'?group.equipment+' · ':'')+String(group.chamber).toUpperCase()+' · '+group.recipe+' · '+metric[1]+' 이동평균')+'</title></polyline>';
         });
         rawDots+=dots;
       });
@@ -4371,12 +4382,14 @@ function curationAxisControls(host,state,specs,redraw,sharedX){
 function styleCurationLotFirst(host,points){
   host.querySelectorAll('[data-wafer-index]').forEach(function(el){var p=points[Number(el.dataset.waferIndex)];if(p&&p.lot_first&&!dispFirstOn()){el.setAttribute('opacity','0.28');el.classList.add('curation-lot-first');}});
 }
-function syncCurationScroll(host,scroll){
+function syncCurationScroll(host,scroll,group){
+  group=group||'analysis';
   var root=host.closest('.curation-summary')||host.closest('.curation-supply')||host;
-  scroll.classList.add('curation-scroll');
+  scroll.classList.add('curation-scroll');scroll.dataset.curationScrollGroup=group;
+  var fractions=root._curationScrollFractions||(root._curationScrollFractions={});
   function apply(el,fraction){el._curationExpected=Math.max(0,el.scrollWidth-el.clientWidth)*fraction;el.scrollLeft=el._curationExpected;}
-  apply(scroll,root._curationScrollFraction||0);
-  scroll.addEventListener('scroll',function(){if(scroll._curationExpected!=null&&Math.abs(scroll.scrollLeft-scroll._curationExpected)<1){scroll._curationExpected=null;return;}scroll._curationExpected=null;var range=scroll.scrollWidth-scroll.clientWidth;if(range<=0)return;var fraction=scroll.scrollLeft/range;root._curationScrollFraction=fraction;root.querySelectorAll('.curation-scroll').forEach(function(other){if(other!==scroll)apply(other,fraction);});});
+  apply(scroll,fractions[group]||0);
+  scroll.addEventListener('scroll',function(){if(scroll._curationExpected!=null&&Math.abs(scroll.scrollLeft-scroll._curationExpected)<1){scroll._curationExpected=null;return;}scroll._curationExpected=null;var range=scroll.scrollWidth-scroll.clientWidth;if(range<=0)return;var fraction=scroll.scrollLeft/range;fractions[group]=fraction;root.querySelectorAll('.curation-scroll').forEach(function(other){if(other!==scroll&&other.dataset.curationScrollGroup===group)apply(other,fraction);});});
 }
 function bindCurationWaferLinks(host,points){
   host.querySelectorAll('[data-wafer-index]').forEach(function(el){var p=points[Number(el.dataset.waferIndex)];if(!p||!p.wafer_id)return;el.style.cursor='pointer';el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',p.wafer_id+' 이상분석 열기');
@@ -4425,17 +4438,25 @@ function renderScoreRegionSummary(host,points,region,axisState){
   curationAxisControls(host,axisState,[{key:'x',label:'X축 기간',lo:autoX0,hi:autoX1},{key:'score',label:'Y축 이상점수',lo:0,hi:autoYmax,floor:0}],function(){renderScoreRegionSummary(host,points,region,axisState);});
 }
 
+// Both views use the mean of all measured samples in a process phase.
+function curationPhaseMean(row,sensor,steps){
+  if(!row||!sensor||!steps.length)return null;
+  var metrics=row.sensor_metrics||{},means=(metrics.mean||{})[sensor]||{},counts=(metrics.count||{})[sensor]||{},total=0,sum=0;
+  for(var i=0;i<steps.length;i++){var v=means[steps[i]],n=steps.length===1?1:counts[steps[i]];if(typeof v!=='number'||!isFinite(v)||typeof n!=='number'||!isFinite(n)||n<=0)return null;sum+=v*n;total+=n;}
+  return sum/total;
+}
 // Compare all recorded positive process steps, excluding boundary steps 0 and 00.
 function curationSupplyValues(row,temperature,pressure,phaseKey){
   row=row||{};var steps=row.process_steps;
   if(!Array.isArray(steps))steps=Object.keys((row.step_timing||{}).steps||{}).map(Number).filter(function(s){return Number.isInteger(s)&&s>0;});
   if(phaseKey){var phase=row.valve_phases;steps=phase&&phase.version===2&&phase.status==='ok'&&phase.steps?phase.steps[phaseKey]:null;}
+  if(phaseKey&&Array.isArray(steps))steps=steps.map(Number).filter(function(n){return Number.isInteger(n)&&n>0;});
   var empty={seconds:null,temperature:null,pressure:null,steps:[],reason:row.missing||'선택 공정 구간 자료 없음'};
   if(!Array.isArray(steps)||!steps.length||steps.some(function(s){return !Number.isInteger(s)||s<1;}))return empty;
   steps=Array.from(new Set(steps)).sort(function(a,b){return a-b;});
   var timing=(row.step_timing||{}).steps||{},durations=steps.map(function(s){return (timing[s]||{}).seconds;});
   var seconds=durations.every(function(v){return typeof v==='number'&&isFinite(v)&&v>=0;})?durations.reduce(function(a,b){return a+b;},0):null;
-  function mean(sensor){if(!sensor)return null;var table=(((row.sensor_metrics||{}).mean||{})[sensor]||{}),values=steps.map(function(s){return table[s];});return values.every(function(v){return typeof v==='number'&&isFinite(v);})?values.reduce(function(a,b){return a+b;},0)/values.length:null;}
+  function mean(sensor){if(phaseKey)return curationPhaseMean(row,sensor,steps);if(!sensor)return null;var table=(((row.sensor_metrics||{}).mean||{})[sensor]||{}),values=steps.map(function(s){return table[s];});return values.every(function(v){return typeof v==='number'&&isFinite(v);})?values.reduce(function(a,b){return a+b;},0)/values.length:null;}
   function extreme(sensor,metric){var table=metric==='min'?(((row.sensor_metrics||{}).min||{})[sensor]||{}):((row.peaks||{})[sensor]||{}),v=steps.map(function(s){return table[s];});if(!sensor||!v.every(function(x){return typeof x==='number'&&isFinite(x);}))return null;return v.reduce(function(a,b){return metric==='min'?Math.min(a,b):Math.max(a,b);});}
   return {seconds:seconds,temperatureMin:extreme(temperature,'min'),temperatureMax:extreme(temperature,'max'),pressureMin:extreme(pressure,'min'),pressureMax:extreme(pressure,'max'),temperature:mean(temperature),pressure:mean(pressure),steps:steps,reason:seconds===null?'일부 공정 전체 스텝의 소요시간 없음':''};
 }
@@ -4475,15 +4496,16 @@ var CURATION_CYLINDER='d_001_PV − d_004_PV';
 function curationCylinderRow(row){
   var diff=row.cylinder_difference;if(!diff||diff.missing||!diff.step_stats)return row;
   var metrics=Object.assign({},row.sensor_metrics||{}),peaks=Object.assign({},row.peaks||{});
-  ['mean','min'].forEach(function(metric){metrics[metric]=Object.assign({},metrics[metric]||{});var table={};Object.keys(diff.step_stats).forEach(function(st){table[st]=diff.step_stats[st][metric];});metrics[metric][CURATION_CYLINDER]=table;});
+  ['mean','min','count'].forEach(function(metric){metrics[metric]=Object.assign({},metrics[metric]||{});var table={};Object.keys(diff.step_stats).forEach(function(st){table[st]=diff.step_stats[st][metric];});metrics[metric][CURATION_CYLINDER]=table;});
   peaks[CURATION_CYLINDER]={};Object.keys(diff.step_stats).forEach(function(st){peaks[CURATION_CYLINDER][st]=diff.step_stats[st].max;});return Object.assign({},row,{sensor_metrics:metrics,peaks:peaks});
 }
 // Reference distributions stay independent of selected wafers, per equipment/chamber/recipe.
-function detectReferenceMeanSensors(rows,points,referenceRows,referencePoints,phaseKey){
+function detectReferenceMeanSensors(rows,points,referenceRows,referencePoints,phaseKey,valueReader,sensorNames){
   function scope(p){return JSON.stringify([sensorTrendEquipment(p),p.chamber,p.mean_recipe||p.recipe]);}
   var groups=new Map(),refs=new Map();points.forEach(function(p,i){var k=scope(p);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(i);});referencePoints.forEach(function(p,i){var k=scope(p);if(!refs.has(k))refs.set(k,[]);refs.get(k).push(i);});
-  var names=Array.from(new Set(rows.flatMap(function(r){return Object.keys(((r.sensor_metrics||{}).mean)||{});}))).filter(function(n){return !/^\d+$/.test(n);}),found=[],testedSensors=[],insufficient=0;
-  names.forEach(function(name){var all=rows.map(function(r){return curationSupplyValues(r,name,'',phaseKey).temperature;}),base=referenceRows.map(function(r){return curationSupplyValues(r,name,'',phaseKey).temperature;}),outliers=[],centers=[],selected=[],testedGroups=0,baselineCount=0;
+  var names=sensorNames||Array.from(new Set(rows.flatMap(function(r){return Object.keys(((r.sensor_metrics||{}).mean)||{});}))).filter(function(n){return !/^\d+$/.test(n);}),found=[],testedSensors=[],insufficient=0;
+  valueReader=valueReader||function(r,name){return curationSupplyValues(r,name,'',phaseKey).temperature;};
+  names.forEach(function(name){var all=rows.map(function(r){return valueReader(r,name);}),base=referenceRows.map(function(r){return valueReader(r,name);}),outliers=[],centers=[],selected=[],testedGroups=0,baselineCount=0;
     groups.forEach(function(indices,k){var ri=refs.get(k)||[],values=ri.map(function(i){return base[i];}).filter(function(v){return v!==null;}),valid=indices.filter(function(i){return all[i]!==null;});if(values.length<5||values.length<ri.length*.8||!valid.length||valid.length<indices.length*.8)return;
       testedGroups++;baselineCount+=values.length;var mean=values.reduce(function(sum,v){return sum+v/values.length;},0),sd=Math.sqrt(values.reduce(function(sum,v){return sum+Math.pow(v-mean,2)/values.length;},0)),cutoff=Math.max(3*sd,Math.abs(mean)*.01,1e-9);
       valid.forEach(function(i){centers.push(mean);selected.push(all[i]);if(Math.abs(all[i]-mean)>cutoff)outliers.push({index:i,value:all[i],baselineMean:mean,cutoff:cutoff,strength:Math.abs(all[i]-mean)/cutoff});});
@@ -4494,13 +4516,14 @@ function detectReferenceMeanSensors(rows,points,referenceRows,referencePoints,ph
   });found.sort(function(a,b){return b.strength-a.strength||a.sensor.localeCompare(b.sensor);});return {sensors:found,total:names.length,tested:testedSensors.length,testedSensors:testedSensors,insufficient:insufficient};
 }
 function detectSelectedAutoPhase(rows,points,referenceRows,referencePoints){
-  var results=['supply','wait','process','discharge'].map(function(phase){var result=referenceRows!==undefined?detectReferenceMeanSensors(rows,points,referenceRows,referencePoints,phase):detectSelectedMeanSensors(rows,phase);
+  var results=['supply','wait','process','discharge'].map(function(phase){var result=points?detectReferenceMeanSensors(rows,points,referenceRows===undefined?rows:referenceRows,referenceRows===undefined?points:referencePoints,phase):detectSelectedMeanSensors(rows,phase);
     return {phase:phase,result:result,strength:result.sensors.length?result.sensors[0].strength:0};});
   results.sort(function(a,b){return b.strength-a.strength;});
   var sensors=results.flatMap(function(r){return r.result.sensors.map(function(item){return Object.assign({},item,{phase:r.phase});});});sensors.sort(function(a,b){return b.strength-a.strength||a.phase.localeCompare(b.phase)||a.sensor.localeCompare(b.sensor);});
   return {best:sensors.length?results[0]:null,results:results,sensors:sensors};
 }
 function curationSensorExclusionKey(phase,sensor){return JSON.stringify([phase,sensor]);}
+function curationWaferKey(p){return JSON.stringify([sensorTrendEquipment(p),p.chamber,p.mean_recipe||p.recipe,p.ts,p.wafer_id]);}
 function curationSensorPriority(item){
   var area=trendSensorArea(item.sensor),phase=item.phase;
   if(phase==='supply')return area===1?0:1;
@@ -4523,13 +4546,13 @@ function curationPhaseTopSensors(sensors,excluded){
 function cachedCurationAnalysis(source,points,rawRows,reference){
   var cache=source._curationAnalysisCache||(source._curationAnalysisCache=new Map());
   var refPoints=reference?reference.points:[],refRaw=reference?reference.rows:[];
-  var key=JSON.stringify([reference===undefined?'selected':'reference',refPoints.map(function(p){return [sensorTrendEquipment(p),p.ts,p.wafer_id,p.chamber,p.mean_recipe||p.recipe,!!p.lot_first];}),dispFirstOn(),points.map(function(p){return [sensorTrendEquipment(p),p.ts,p.wafer_id,p.chamber,p.mean_recipe||p.recipe,!!p.lot_first];})]),entry=cache.get(key);
+  var key=JSON.stringify([!reference?'selected':'reference',refPoints.map(function(p){return [sensorTrendEquipment(p),p.ts,p.wafer_id,p.chamber,p.mean_recipe||p.recipe,!!p.lot_first];}),dispFirstOn(),points.map(function(p){return [sensorTrendEquipment(p),p.ts,p.wafer_id,p.chamber,p.mean_recipe||p.recipe,!!p.lot_first];})]),entry=cache.get(key);
   if(entry&&entry.rawRows.length===rawRows.length&&rawRows.every(function(row,i){return row===entry.rawRows[i];})&&entry.refRaw.length===refRaw.length&&refRaw.every(function(row,i){return row===entry.refRaw[i];})){cache.delete(key);cache.set(key,entry);return entry;}
   var rows=rawRows.map(curationCylinderRow),indices=[];points.forEach(function(p,i){if(dispFirstOn()||!p.lot_first)indices.push(i);});
   var refIndices=[];refPoints.forEach(function(p,i){if(dispFirstOn()||!p.lot_first)refIndices.push(i);});var refRows=refRaw.map(curationCylinderRow);
-  var auto=detectSelectedAutoPhase(indices.map(function(i){return rows[i];}),indices.map(function(i){return points[i];}),reference===undefined?undefined:refIndices.map(function(i){return refRows[i];}),refIndices.map(function(i){return refPoints[i];}));
+  var auto=detectSelectedAutoPhase(indices.map(function(i){return rows[i];}),indices.map(function(i){return points[i];}),!reference?undefined:refIndices.map(function(i){return refRows[i];}),refIndices.map(function(i){return refPoints[i];}));
   // Detection indices refer to included wafers; graphs retain the dimmed first wafers.
-  auto.results.forEach(function(result){result.result.sensors.forEach(function(item){item.outliers.forEach(function(outlier){outlier.index=indices[outlier.index];});});});
+  auto.results.forEach(function(result){result.result.sensors.forEach(function(item){item.outliers.forEach(function(outlier){outlier.index=indices[outlier.index];outlier.waferKey=curationWaferKey(points[outlier.index]);});});});
   entry={rawRows:rawRows.slice(),refRaw:refRaw.slice(),rows:rows,auto:auto,analysisCount:indices.length,referenceCount:refIndices.length};
   cache.delete(key);cache.set(key,entry);while(cache.size>12)cache.delete(cache.keys().next().value);return entry;
 }
@@ -4543,6 +4566,7 @@ function renderCurationSupplyGraph(host,context,values,temperature,pressure,wide
   function cylinderValue(v,series){return v.cylinderValues&&v.cylinderValues[series.key];}
   var metrics=cylinderDifference?['mean']:(axisState._metrics||['mean']);function metricValue(v,f,m){return m==='mean'?v[f]:v[f+(m==='min'?'Min':'Max')];}
   var reference=context.referenceData;
+  if(reference){var ordered=reference.points.map(function(p,i){return {point:p,row:reference.rows[i]};}).sort(function(a,b){return Date.parse(a.point.ts)-Date.parse(b.point.ts)||String(a.point.wafer_id).localeCompare(String(b.point.wafer_id));});reference=Object.assign({},reference,{points:ordered.map(function(v){return v.point;}),rows:ordered.map(function(v){return v.row;})});}
   var referencePlotValues=reference?reference.rows.map(function(row){var v=curationSupplyValues(curationCylinderRow(row),temperature,pressure,reference.phase);if(cylinderDifference){v.cylinderValues={};cylinderSeries.forEach(function(series){var component=curationSupplyValues(row,series.name,'',reference.phase);v.cylinderValues[series.key]=series.metric==='mean'?component.temperature:series.metric==='min'?component.temperatureMin:component.temperatureMax;});}return v;}):[];
   var referenceValues=referencePlotValues.filter(function(v,i){return dispFirstOn()||!reference.points[i].lot_first;});
   var points=context.points,N=points.length,normal=context.normal.length;
@@ -4560,8 +4584,7 @@ function renderCurationSupplyGraph(host,context,values,temperature,pressure,wide
   function x(i){if(compressed){var seg=segmentSpans.find(function(seg){return times[i]>=seg.start&&times[i]<=seg.end;});return 12+(seg.offset+(seg.end===seg.start?seg.span/2:times[i]-seg.start))/totalSpan*(W-24);}return 12+(ordinal?i/Math.max(1,N-1):(times[i]-t0)/(t1-t0))*(W-24);}
   var fields=['seconds','temperature','pressure'],colors={seconds:'var(--process-time)',temperature:'var(--process-temp)',pressure:'var(--process-pressure)'},scales={},stats={};
   ['temperature','pressure'].forEach(function(f){var palette=cylinderColors[f==='temperature'?temperature:pressure];if(palette)colors[f]=palette.mean;});
-  if(cylinderDifference)colors[temperature?'temperature':'pressure']='var(--txt-dim)';
-  function markerColor(f,metric){var palette=cylinderColors[f==='temperature'?temperature:pressure];return palette?palette[metric]:colors[f];}
+  if(cylinderDifference)colors[temperature?'temperature':'pressure']='#334155';
   fields.forEach(function(f){var a=values.concat(referencePlotValues).flatMap(function(v){return f==='seconds'?[v[f]]:metrics.map(function(m){return metricValue(v,f,m);}).concat(cylinderDifference&&f===(temperature?'temperature':'pressure')?enabledCylinderSeries.map(function(series){return cylinderValue(v,series);}):[]);}).filter(function(v){return typeof v==='number'&&isFinite(v);}),lo=0,hi=1;if(a.length){lo=a.reduce(function(a,b){return Math.min(a,b);},Infinity);hi=a.reduce(function(a,b){return Math.max(a,b);},-Infinity);var pad=Math.max((hi-lo)*.1,Math.abs(hi)*.01,.001);lo=f==='seconds'?Math.max(0,lo-pad):lo-pad;hi=hi+pad;}scales[f]={lo:lo,hi:hi,available:a.length};stats[f]=context.lot?curationSupplyStats(values.filter(function(v,i){return context.roles[i]==='normal';}).concat(values.filter(function(v,i){return context.roles[i]==='selected';})),f,normal):curationSupplyStats(values,f,normal);});
   if(context.selectedMean)fields.forEach(function(f){var included=values.filter(function(v,i){return dispFirstOn()||!points[i].lot_first;});stats[f]=curationSupplyStats(included,f,included.length);stats[f].selected=stats[f].normal;});
   var referenceStats={};fields.forEach(function(f){referenceStats[f]=curationSupplyStats(referenceValues,f,referenceValues.length).normal;var mean=referenceStats[f].mean;if(reference&&f!=='seconds'&&mean!==null){var scale=scales[f],pad=Math.max(Math.abs(mean)*.01,.001);scale.lo=Math.min(scale.lo,mean-pad);scale.hi=Math.max(scale.hi,mean+pad);scale.available++;}});
@@ -4569,57 +4592,64 @@ function renderCurationSupplyGraph(host,context,values,temperature,pressure,wide
   fields.forEach(function(f){if(f!=='seconds'&&!(f==='temperature'?temperature:pressure))return;specs.push({key:f,label:f==='seconds'?'Y축 소요시간(초)':'Y축 센서값',lo:scales[f].lo,hi:scales[f].hi,floor:f==='seconds'?0:null});var r=curationAxisRange(axisState,f,scales[f].lo,scales[f].hi);scales[f].lo=r.lo;scales[f].hi=r.hi;});
   function y(f,v){var s=scales[f];return T+(1-(v-s.lo)/(s.hi-s.lo))*ih;}
   function fmt(v){return v===null?'자료 없음':Number(v.toPrecision(5)).toString();}
-  function title(p,v,field){return esc(p.wafer_id+' · '+(context.lot?'LOT '+p.lot+' · ':'')+scoreRegionTime(p.ts)+(p.lot_first?' · LOT 첫 장':'')+' · 선택 공정 스텝 '+v.steps.join(', ')+' · '+field);}
+  function title(p,v,field){return esc(p.wafer_id+' · '+[sensorTrendEquipment(p),p.chamber,p.mean_recipe||p.recipe].filter(Boolean).join(' / ')+' · '+(context.lot?'LOT '+p.lot+' · ':'')+scoreRegionTime(p.ts)+(p.lot_first?' · LOT 첫 장':'')+' · 선택 공정 스텝 '+v.steps.join(', ')+' · '+field);}
   var boundary=Math.max(0,Math.min(W,normal?(x(normal-1)+x(normal))/2:manualX?x(0)-12:0)),shadeEnd=manualX?Math.max(0,Math.min(W,x(N-1)+12)):W,svg='<rect x="'+boundary+'" y="'+T+'" width="'+Math.max(0,shadeEnd-boundary)+'" height="'+ih+'" fill="var(--process-wash)"/>';
   if(context.lot){boundary=Math.max(0,Math.min(W,x(context.roles.indexOf('selected'))-6));shadeEnd=Math.max(0,Math.min(W,x(context.roles.lastIndexOf('selected'))+6));svg='<rect x="'+boundary+'" y="'+T+'" width="'+Math.max(0,shadeEnd-boundary)+'" height="'+ih+'" fill="var(--process-wash)"/>'; }
   for(var k=0;k<=4;k++){var yy=T+ih*k/4;svg+='<line x1="0" x2="'+W+'" y1="'+yy+'" y2="'+yy+'" stroke="var(--chart-grid)" stroke-dasharray="3 5"/>';}
   var clip='curationClip'+(window._curationClipSeq=(window._curationClipSeq||0)+1);svg+='<defs><clipPath id="'+clip+'"><rect x="2" y="'+T+'" width="'+(W-4)+'" height="'+(ih+7)+'"/></clipPath></defs><g clip-path="url(#'+clip+')">';
-  var barWidth=Math.max(2,Math.min(18,W/Math.max(1,N)*.6));
-  function waferMarks(left,width){
+  var mainValues=values,mainX=x;
+  var outliers=new Map();
+  (context.outliers||[]).forEach(function(o){if(o.waferKey)outliers.set(o.waferKey,o);});
+  if(!context.outliers)(context.outlierIndices||[]).forEach(function(i){if(points[i])outliers.set(curationWaferKey(points[i]),{});});
+  function anomaly(p){return outliers.get(curationWaferKey(p));}
+  function anomalyText(p){var o=anomaly(p);return o?' · 평균 이탈 감지'+(o.baselineMean!=null?' · 기준 평균 '+fmt(o.baselineMean)+' · 이탈 기준 ±'+fmt(o.cutoff)+' · 이탈 강도 '+fmt(o.strength)+'배':''):'';}
+  function waferMarks(left,width,plot){
+    var points=plot?plot.points:context.points,values=plot?plot.values:mainValues;
+    var x=plot?plot.x:mainX,N=points.length,isReference=!!plot,barWidth=Math.max(2,Math.min(18,(plot?plot.width:W)/Math.max(1,N)*.6));
     var low=left-120,high=left+width+120;
     function bound(target){var l=0,r=N;while(l<r){var m=(l+r)>>1;if(x(m)<target)l=m+1;else r=m;}return l;}
     var first=bound(low),last=bound(high+1),visible=[];for(var i=first;i<last;i++)visible.push(i);
     var svg='';
-  visible.forEach(function(i){var v=values[i];if(v.seconds===null)return;svg+='<rect class="curation-duration-bar" data-wafer-index="'+i+'" x="'+(x(i)-barWidth/2)+'" y="'+y('seconds',v.seconds)+'" width="'+barWidth+'" height="'+Math.max(0,H-B-y('seconds',v.seconds))+'" fill="'+(context.selectedMean||i>=normal?'var(--process-selected)':'var(--process-time)')+'" fill-opacity=".16" rx="2" stroke="none"><title>'+title(points[i],v,'소요시간 '+fmt(v.seconds)+'초')+'</title></rect>';});
+  visible.forEach(function(i){var v=values[i];if(v.seconds===null)return;svg+='<rect class="'+(isReference?'curation-reference-duration':'curation-duration-bar')+'" data-wafer-index="'+i+'" x="'+(x(i)-barWidth/2)+'" y="'+y('seconds',v.seconds)+'" width="'+barWidth+'" height="'+Math.max(0,H-B-y('seconds',v.seconds))+'" data-chamber="'+esc(points[i].chamber||'미상')+'" fill="'+chamberColor(points[i].chamber)+'" fill-opacity=".22" stroke="'+chamberColor(points[i].chamber)+'" stroke-opacity=".35"><title>'+title(points[i],v,'소요시간 '+fmt(v.seconds)+'초')+'</title></rect>';});
   // Paint translucent emphasis behind the wafer markers so nearby rings cannot cover them.
-  if(context.outlierIndices&&metrics.indexOf('mean')>=0){var field=temperature?'temperature':'pressure';context.outlierIndices.forEach(function(i){if(i<first||i>=last)return;var value=values[i][field];if(value===null)return;svg+='<circle class="curation-outlier-highlight" data-wafer-index="'+i+'" data-index="'+i+'" cx="'+x(i)+'" cy="'+y(field,value)+'" r="7.5" fill="none" stroke="var(--bad)" stroke-width="1.5" stroke-opacity=".6"><title>'+title(points[i],values[i],'평균 이탈 감지 · 센서값 '+fmt(value))+'</title></circle>';});}
-  if(context.ngIndices&&metrics.indexOf('mean')>=0){var f=temperature?'temperature':'pressure';context.ngIndices.forEach(function(i){if(i<first||i>=last)return;if(values[i][f]===null||(context.outlierIndices||[]).indexOf(i)>=0)return;svg+='<circle class="curation-ng-priority" data-wafer-index="'+i+'" cx="'+x(i)+'" cy="'+y(f,values[i][f])+'" r="7.5" fill="none" stroke="var(--chart-band-warn)" stroke-width="1.5" stroke-opacity=".6"><title>'+title(points[i],values[i],'불량 판정 웨이퍼 · 좌우 실린더 차이 '+fmt(values[i][f]))+'</title></circle>';});}
+  if(!isReference&&metrics.indexOf('mean')>=0){var field=temperature?'temperature':'pressure';visible.forEach(function(i){if(!anomaly(points[i]))return;var value=values[i][field];if(value===null)return;svg+='<circle class="curation-outlier-highlight" data-wafer-index="'+i+'" data-index="'+i+'" cx="'+x(i)+'" cy="'+y(field,value)+'" r="7.5" fill="none" stroke="var(--bad)" stroke-width="1.5" stroke-opacity=".6"><title>'+title(points[i],values[i],'센서값 '+fmt(value)+anomalyText(points[i]))+'</title></circle>';});}
+  if(!isReference&&context.ngIndices&&metrics.indexOf('mean')>=0){var f=temperature?'temperature':'pressure';context.ngIndices.forEach(function(i){if(i<first||i>=last)return;if(values[i][f]===null||anomaly(points[i]))return;svg+='<circle class="curation-ng-priority" data-wafer-index="'+i+'" cx="'+x(i)+'" cy="'+y(f,values[i][f])+'" r="7.5" fill="none" stroke="var(--chart-band-warn)" stroke-width="1.5" stroke-opacity=".6"><title>'+title(points[i],values[i],'불량 판정 웨이퍼 · 좌우 실린더 차이 '+fmt(values[i][f]))+'</title></circle>';});}
   ['temperature','pressure'].forEach(function(f){var name=f==='temperature'?temperature:pressure;if(!name)return;
-    metrics.forEach(function(metric){visible.forEach(function(i){var v=values[i];var value=metricValue(v,f,metric);if(typeof value!=='number'||!isFinite(value))return;var xx=x(i),yy=y(f,value),attrs=' class="curation-supply-sensor" data-metric="'+metric+'" data-wafer-index="'+i+'" data-sensor="'+esc(name)+'" fill="'+markerColor(f,metric)+'" stroke="var(--process-surface)"',tip='<title>'+title(points[i],v,name+' '+({mean:'평균',min:'최솟값',max:'최댓값'}[metric])+' '+fmt(value))+'</title>';
+    metrics.forEach(function(metric){visible.forEach(function(i){var v=values[i];var value=metricValue(v,f,metric);if(typeof value!=='number'||!isFinite(value))return;var xx=x(i),yy=y(f,value),attrs=' class="'+(isReference?'curation-reference-point':'curation-supply-sensor')+(!isReference&&metric==='mean'&&anomaly(points[i])?' curation-outlier-point':'')+'" data-metric="'+metric+'" data-wafer-index="'+i+'" data-sensor="'+esc(name)+'" data-chamber="'+esc(points[i].chamber||'미상')+'" fill="'+chamberColor(points[i].chamber)+'" stroke="'+(!isReference&&metric==='mean'&&anomaly(points[i])?'#dc2626':'var(--process-surface)')+'" stroke-width="'+(!isReference&&metric==='mean'&&anomaly(points[i])?2:1)+'"',tip='<title>'+title(points[i],v,name+' '+({mean:'평균',min:'최솟값',max:'최댓값'}[metric])+' '+fmt(value)+(!isReference&&metric==='mean'?anomalyText(points[i]):''))+'</title>';
       if(metric==='mean')svg+='<circle'+attrs+' cx="'+xx+'" cy="'+yy+'" r="5">'+tip+'</circle>';
       else if(metric==='min')svg+='<path'+attrs+' d="M '+(xx-6)+' '+(yy-4)+' L '+(xx+6)+' '+(yy-4)+' L '+xx+' '+(yy+6)+' Z">'+tip+'</path>';
       else svg+='<rect'+attrs+' x="'+(xx-5)+'" y="'+(yy-5)+'" width="10" height="10">'+tip+'</rect>';
     });});
   });
-  enabledCylinderSeries.forEach(function(series){visible.forEach(function(i){var v=values[i];var value=cylinderValue(v,series);if(typeof value!=='number'||!isFinite(value))return;var xx=x(i),yy=y(temperature?'temperature':'pressure',value),attrs=' class="curation-supply-sensor curation-cylinder-sensor" data-metric="'+series.metric+'" data-wafer-index="'+i+'" data-sensor="'+esc(series.name)+'" fill="'+series.color+'" stroke="var(--process-surface)"',tip='<title>'+title(points[i],v,series.label+' '+fmt(value))+'</title>';
+  enabledCylinderSeries.forEach(function(series){visible.forEach(function(i){var v=values[i];var value=cylinderValue(v,series);if(typeof value!=='number'||!isFinite(value))return;var xx=x(i),yy=y(temperature?'temperature':'pressure',value),attrs=' class="'+(isReference?'curation-reference-point':'curation-supply-sensor')+' curation-cylinder-sensor" data-metric="'+series.metric+'" data-wafer-index="'+i+'" data-sensor="'+esc(series.name)+'" data-chamber="'+esc(points[i].chamber||'미상')+'" fill="'+chamberColor(points[i].chamber)+'" stroke="var(--process-surface)"',tip='<title>'+title(points[i],v,series.label+' '+fmt(value))+'</title>';
     if(series.metric==='mean')svg+='<circle'+attrs+' cx="'+xx+'" cy="'+yy+'" r="5">'+tip+'</circle>';
     else if(series.metric==='min')svg+='<path'+attrs+' d="M '+(xx-6)+' '+(yy-4)+' L '+(xx+6)+' '+(yy-4)+' L '+xx+' '+(yy+6)+' Z">'+tip+'</path>';
     else svg+='<rect'+attrs+' x="'+(xx-5)+'" y="'+(yy-5)+'" width="10" height="10">'+tip+'</rect>';
   });});
     return svg;
   }
-  svg+='<g class="curation-viewport-marks"></g>';
   fields.forEach(function(f){if(f!=='seconds'&&metrics.indexOf('mean')<0)return;var v=stats[f].normal.mean;if(v!==null)svg+='<line x1="0" x2="'+W+'" y1="'+y(f,v)+'" y2="'+y(f,v)+'" stroke="'+colors[f]+'" stroke-dasharray="5 4" opacity=".7"><title>직전 정상 평균 '+fmt(v)+'</title></line>';});
   if(reference)fields.forEach(function(f){if(f==='seconds'||metrics.indexOf('mean')<0)return;var st=referenceStats[f];if(st.mean!==null)svg+='<line class="curation-reference-mean" data-field="'+f+'" data-mean="'+st.mean+'" x1="0" x2="'+W+'" y1="'+y(f,st.mean)+'" y2="'+y(f,st.mean)+'" stroke="#7c3aed" stroke-width="2" stroke-dasharray="9 3 2 3"><title>'+esc('조회기간 평균 '+fmt(st.mean)+' · '+st.count+'매 · '+reference.from+' ~ '+reference.to)+'</title></line>';});
-  svg+='</g>';
+  svg+='<g class="curation-viewport-marks"></g></g>';
   if(compressed){segmentSpans.forEach(function(seg,i){var left=12+seg.offset/totalSpan*(W-24),width=seg.span/totalSpan*(W-24);svg+=curationTimeTicks(seg.start,seg.start+seg.span,left,width,H,layout.unit);if(i)svg+='<line class="curation-range-break" x1="'+left+'" x2="'+left+'" y1="'+T+'" y2="'+(H-B)+'" stroke="#94a3b8" stroke-dasharray="3 3"><title>선택하지 않은 시간 구간 생략</title></line>';});}
   else svg+=curationTimeTicks(t0,t1,12,W-24,H,layout.unit);
   function axis(field,label,width){var s=scales[field],axis='<text x="'+(width/2)+'" y="14" text-anchor="middle" fill="'+colors[field]+'" font-size="11">'+label+'</text>';if(s.available)for(var k=0;k<=4;k++){var v=s.hi-(s.hi-s.lo)*k/4;axis+='<text x="'+(width/2)+'" y="'+(T+ih*k/4+4)+'" text-anchor="middle" fill="'+colors[field]+'" font-size="11">'+esc(fmt(v))+'</text>';}return '<svg viewBox="0 0 '+width+' '+H+'" style="width:'+width+'px;flex:0 0 '+width+'px;height:'+H+'px;background:var(--process-surface)">'+axis+'</svg>';}
   var sensorAxesHtml=(temperature?axis('temperature','센서값',70):'')+(pressure?axis('pressure','센서값',70):''),durationAxisHtml=axis('seconds','초 (확대축)',70);
   var leftAxes=context.selectedMean?sensorAxesHtml:durationAxisHtml,rightAxes=context.selectedMean?durationAxisHtml:sensorAxesHtml;
   host.innerHTML='<div class="opt-process-legend"><span><i class="bar"></i>선택 공정 시간 (초, '+(context.selectedMean?'오른쪽':'왼쪽')+' 축)</span>'+(temperature?'<span style="color:'+colors.temperature+'"><i></i>'+esc(temperature)+' (센서값 축)</span>':'')+(pressure?'<span style="color:'+colors.pressure+'"><i></i>'+esc(pressure)+' (센서값 축)</span>':'')+'<span><i class="dash"></i>직전 정상 평균</span><span>음영: 선택 구간</span></div><div class="opt-process-plot">'+leftAxes+'<div style="overflow-x:auto;min-width:0;flex:1;padding-bottom:12px"><svg class="curation-supply-svg" preserveAspectRatio="none" viewBox="0 0 '+W+' '+H+'" style="width:'+(W+'px')+';height:'+H+'px;display:block">'+svg+'</svg></div>'+rightAxes+'</div><div class="opt-process-note">'+(ordinal?'동일 종료시각: 웨이퍼 순번 표시':'가로축: 웨이퍼 종료시각'+(compressed?' · 선택하지 않은 시간 구간 생략':''))+' · 센서 단위는 원본 데이터 단위입니다. 서로 다른 Y축의 높이끼리 직접 비교하지 마세요.</div>';
+  var referencePlot=null;
   if(reference){
-    var pane=document.createElement('div');pane.className='curation-reference-panel';pane.style.cssText='flex:0 0 220px;width:220px;max-width:35%;border-right:2px solid #7c3aed;margin-right:12px;background:var(--panel-2,#f5f3ff)';
-    var RW=220,rt=reference.points.map(function(p){return Date.parse(p.ts);}),rlo=rt.reduce(function(a,b){return Math.min(a,b);},Infinity),rhi=rt.reduce(function(a,b){return Math.max(a,b);},-Infinity),plot='<text x="110" y="15" text-anchor="middle" fill="#7c3aed" font-size="12">평균 비교구간</text>';
-    referencePlotValues.forEach(function(v,i){if(referencePlotValues.length>240&&i%Math.ceil((referencePlotValues.length-1)/239)!==0&&i!==referencePlotValues.length-1)return;var xx=12+(rhi>rlo?(rt[i]-rlo)/(rhi-rlo):.5)*(RW-24),p=reference.points[i];
-      if(v.seconds!==null)plot+='<rect class="curation-reference-duration" data-wafer-index="'+i+'" x="'+(xx-2)+'" y="'+y('seconds',v.seconds)+'" width="4" height="'+Math.max(0,H-B-y('seconds',v.seconds))+'" fill="#64748b" opacity=".25"><title>'+title(p,v,'비교구간 소요시간 '+fmt(v.seconds))+'</title></rect>';
-      ['temperature','pressure'].forEach(function(f){var name=f==='temperature'?temperature:pressure;if(!name)return;metrics.forEach(function(metric){var val=metricValue(v,f,metric);if(val==null)return;plot+='<circle class="curation-reference-point" data-wafer-index="'+i+'" data-sensor="'+esc(name)+'" data-metric="'+metric+'" cx="'+xx+'" cy="'+y(f,val)+'" r="3.5" fill="'+markerColor(f,metric)+'"><title>'+title(p,v,'평균 비교구간 '+name+' '+metric+' '+fmt(val))+'</title></circle>';});});
-      enabledCylinderSeries.forEach(function(series){var val=cylinderValue(v,series);if(val==null)return;plot+='<circle class="curation-reference-point" data-wafer-index="'+i+'" data-sensor="'+esc(series.name)+'" cx="'+xx+'" cy="'+y(temperature?'temperature':'pressure',val)+'" r="3" fill="'+series.color+'"><title>'+title(p,v,'평균 비교구간 '+series.label+' '+fmt(val))+'</title></circle>';});
-    });
-    fields.forEach(function(f){if(f==='seconds'||metrics.indexOf('mean')<0)return;var mean=referenceStats[f].mean;if(mean!==null)plot+='<line x1="0" x2="220" y1="'+y(f,mean)+'" y2="'+y(f,mean)+'" stroke="#7c3aed" stroke-dasharray="9 3 2 3"/>';});
-    plot+=curationTimeTicks(rlo,rhi===rlo?rlo+60000:rhi,12,RW-24,H,Math.max(60000,rhi-rlo));
-    pane.innerHTML='<svg class="curation-reference-svg" viewBox="0 0 220 '+H+'" style="width:100%;height:'+H+'px;display:block">'+plot+'</svg>';
-    var main=host.querySelector('.curation-supply-svg').parentElement;main.before(pane);styleCurationLotFirst(pane,reference.points);bindCurationWaferLinks(pane,reference.points);
+    var pane=document.createElement('div');pane.className='curation-reference-panel';pane.style.cssText='flex:0 0 40%;width:40%;min-width:180px;max-width:45%;border-right:2px solid #7c3aed;margin-right:12px;background:var(--panel-2,#f5f3ff)';
+    var rt=reference.points.map(function(p){return Date.parse(p.ts);}),rlo=rt[0],rhi=rt[rt.length-1];
+    if(rlo===rhi){rlo-=30000;rhi+=30000;}
+    var referenceLayout=curationTimeLayout(axisState,rlo,rhi,Math.max(320,host.clientWidth*.4||320)),RW=referenceLayout.width;
+    referencePlot={points:reference.points,values:referencePlotValues,width:RW,x:function(i){return 12+(rt[i]-rlo)/(rhi-rlo)*(RW-24);}};
+    var plot='';for(var k=0;k<=4;k++){var yy=T+ih*k/4;plot+='<line x1="0" x2="'+RW+'" y1="'+yy+'" y2="'+yy+'" stroke="#e2e8f0"/>';}
+    var refClip=clip+'Reference';plot+='<defs><clipPath id="'+refClip+'"><rect x="2" y="'+T+'" width="'+(RW-4)+'" height="'+(ih+7)+'"/></clipPath></defs><g clip-path="url(#'+refClip+')">';
+    fields.forEach(function(f){if(f==='seconds'||metrics.indexOf('mean')<0)return;var mean=referenceStats[f].mean;if(mean!==null)plot+='<line x1="0" x2="'+RW+'" y1="'+y(f,mean)+'" y2="'+y(f,mean)+'" stroke="#7c3aed" stroke-width="2" stroke-dasharray="9 3 2 3"/>';});
+    plot+='<g class="curation-reference-marks"></g></g>'+curationTimeTicks(rlo,rhi,12,RW-24,H,referenceLayout.unit);
+    pane.innerHTML='<div style="font-size:12px;color:#7c3aed;height:0;position:relative;z-index:1;pointer-events:none">평균 비교구간</div><div class="curation-reference-scroll" style="overflow-x:auto;padding-bottom:12px"><svg class="curation-reference-svg" preserveAspectRatio="none" viewBox="0 0 '+RW+' '+H+'" style="width:'+RW+'px;height:'+H+'px;display:block">'+plot+'</svg></div>';
+    var main=host.querySelector('.curation-supply-svg').parentElement;main.before(pane);
   }
   var labels={seconds:'선택 공정 소요시간 (초)',temperature:temperature,pressure:pressure};
   host.insertAdjacentHTML('beforeend','<div class="opt-process-table"><table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr>'+['항목','직전 정상 평균 (유효 매수)','선택 구간 평균 (유효 매수)','변화량'].map(function(v){return '<th style="text-align:left;padding:7px;background:var(--panel-2)">'+v+'</th>';}).join('')+'</tr></thead><tbody>'+fields.filter(function(f){return labels[f];}).map(function(f){var st=stats[f],delta=st.normal.mean===null||st.selected.mean===null?null:st.selected.mean-st.normal.mean;return '<tr>'+[labels[f],fmt(st.normal.mean)+' ('+st.normal.count+'매)',fmt(st.selected.mean)+' ('+st.selected.count+'매)',delta===null?'비교 불가':(delta>0?'+':'')+fmt(delta)].map(function(v){return '<td style="padding:7px;border-bottom:1px solid var(--line)">'+esc(v)+'</td>';}).join('')+'</tr>';}).join('')+'</tbody></table></div>');
@@ -4635,15 +4665,18 @@ function renderCurationSupplyGraph(host,context,values,temperature,pressure,wide
   if(reference){
     host.insertAdjacentHTML('beforeend','<div class="curation-reference-summary" style="font-size:12px;margin:10px 0;color:#7c3aed">보라색 점선: 센서 조회기간 평균 · 소요시간 평균은 아래 표 · '+esc(reference.from.replace('T',' ')+' ~ '+reference.to.replace('T',' '))+' · 같은 설비·챔버·레시피 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외')+'</div><table class="curation-reference-table" style="width:100%;font-size:12px"><thead><tr><th>항목</th><th>조회기간 평균 (유효 매수)</th><th>선택구간 평균 − 조회기간 평균</th></tr></thead><tbody>'+fields.filter(function(f){return labels[f];}).map(function(f){var st=referenceStats[f],selected=stats[f].selected.mean,delta=selected===null||st.mean===null?null:selected-st.mean;return '<tr>'+[labels[f],fmt(st.mean)+' ('+st.count+'매)',delta===null?'비교 불가':(delta>0?'+':'')+fmt(delta)].map(function(v){return '<td>'+esc(v)+'</td>';}).join('')+'</tr>';}).join('')+'</tbody></table>');
   }
-  if((temperature||pressure)&&!cylinderDifference){var picks=document.createElement('div');picks.className='curation-stat-picks';picks.style.cssText='display:flex;gap:12px;margin:8px 0;font-size:12px';[['mean','● 평균'],['min','▼ 최솟값'],['max','■ 최댓값']].forEach(function(pair){var label=document.createElement('label'),check=document.createElement('input');label.style.color=markerColor(temperature?'temperature':'pressure',pair[0]);check.type='checkbox';check.dataset.metric=pair[0];check.checked=metrics.indexOf(pair[0])>=0;check.onchange=function(){axisState._metrics=Array.from(picks.querySelectorAll('input:checked')).map(function(e){return e.dataset.metric;});renderCurationSupplyGraph(host,context,values,temperature,pressure,wide,axisState);};label.appendChild(check);label.appendChild(document.createTextNode(pair[1]));picks.appendChild(label);});host.prepend(picks);}
-  if(cylinderDifference){var picks=document.createElement('div');picks.className='curation-cylinder-picks';picks.style.cssText='display:flex;gap:12px;flex-wrap:wrap;margin:8px 0;font-size:12px';cylinderSeries.forEach(function(series){var label=document.createElement('label'),check=document.createElement('input');label.style.color=series.color;check.type='checkbox';check.dataset.series=series.key;check.checked=enabledCylinderSeries.indexOf(series)>=0;check.onchange=function(){axisState._cylinderSeries=Array.from(picks.querySelectorAll('input:checked')).map(function(e){return e.dataset.series;});renderCurationSupplyGraph(host,context,values,temperature,pressure,wide,axisState);};label.appendChild(check);label.appendChild(document.createTextNode(({mean:'● ',min:'▼ ',max:'■ '}[series.metric])+series.label));picks.appendChild(label);});host.prepend(picks);}
-  var referencePane=host.querySelector('.curation-reference-panel');if(referencePane){styleCurationLotFirst(referencePane,reference.points);bindCurationWaferLinks(referencePane,reference.points);}
-  syncCurationScroll(host,host.querySelector('.curation-supply-svg').parentElement);
-  var viewport=host.querySelector('.curation-supply-svg').parentElement,marks=host.querySelector('.curation-viewport-marks'),frame=null,lastLeft=-Infinity,lastWidth=0;
-  function paintViewport(){frame=null;if(!marks.isConnected)return;var left=viewport.scrollLeft,width=viewport.clientWidth||800;if(Math.abs(left-lastLeft)<40&&width===lastWidth)return;lastLeft=left;lastWidth=width;marks.innerHTML=waferMarks(left,width);styleCurationLotFirst(marks,points);bindCurationWaferLinks(marks,points);}
+  if((temperature||pressure)&&!cylinderDifference){var picks=document.createElement('div');picks.className='curation-stat-picks';picks.style.cssText='display:flex;gap:12px;margin:8px 0;font-size:12px';[['mean','● 평균'],['min','▼ 최솟값'],['max','■ 최댓값']].forEach(function(pair){var label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.dataset.metric=pair[0];check.checked=metrics.indexOf(pair[0])>=0;check.onchange=function(){axisState._metrics=Array.from(picks.querySelectorAll('input:checked')).map(function(e){return e.dataset.metric;});renderCurationSupplyGraph(host,context,values,temperature,pressure,wide,axisState);};label.appendChild(check);label.appendChild(document.createTextNode(pair[1]));picks.appendChild(label);});host.prepend(picks);}
+  if(cylinderDifference){var picks=document.createElement('div');picks.className='curation-cylinder-picks';picks.style.cssText='display:flex;gap:12px;flex-wrap:wrap;margin:8px 0;font-size:12px';cylinderSeries.forEach(function(series){var label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.dataset.series=series.key;check.checked=enabledCylinderSeries.indexOf(series)>=0;check.onchange=function(){axisState._cylinderSeries=Array.from(picks.querySelectorAll('input:checked')).map(function(e){return e.dataset.series;});renderCurationSupplyGraph(host,context,values,temperature,pressure,wide,axisState);};label.appendChild(check);label.appendChild(document.createTextNode(({mean:'● ',min:'▼ ',max:'■ '}[series.metric])+series.label));picks.appendChild(label);});host.prepend(picks);}
+  host.insertAdjacentHTML('beforeend',sensorChamberLegend(context.points.concat(referencePlot?referencePlot.points:[]),false,true));
+  var viewport=host.querySelector('.curation-supply-svg').parentElement;
+  syncCurationScroll(host,viewport);
+  if(referencePlot)syncCurationScroll(host,host.querySelector('.curation-reference-scroll'),'reference');
+  var plots=[{viewport:viewport,marks:host.querySelector('.curation-viewport-marks'),points:points,plot:null,lastLeft:-Infinity,lastWidth:0}],frame=null;
+  if(referencePlot)plots.push({viewport:host.querySelector('.curation-reference-scroll'),marks:host.querySelector('.curation-reference-marks'),points:reference.points,plot:referencePlot,lastLeft:-Infinity,lastWidth:0});
+  function paintViewport(){frame=null;plots.forEach(function(entry){if(!entry.marks.isConnected)return;var left=entry.viewport.scrollLeft,width=entry.viewport.clientWidth||800;if(Math.abs(left-entry.lastLeft)<40&&width===entry.lastWidth)return;entry.lastLeft=left;entry.lastWidth=width;entry.marks.innerHTML=waferMarks(left,width,entry.plot);entry.marks.querySelectorAll('.curation-outlier-point').forEach(function(el){entry.marks.appendChild(el);});styleCurationLotFirst(entry.marks,entry.points);bindCurationWaferLinks(entry.marks,entry.points);});}
   function scheduleViewport(){if(frame===null)frame=requestAnimationFrame(paintViewport);}
-  viewport.addEventListener('scroll',scheduleViewport);paintViewport();
-  if(window.ResizeObserver){var resize=new ResizeObserver(function(){if(!viewport.isConnected){resize.disconnect();return;}scheduleViewport();});resize.observe(viewport);host._viewportResize=resize;}
+  plots.forEach(function(entry){entry.viewport.addEventListener('scroll',scheduleViewport);});paintViewport();
+  if(window.ResizeObserver){var resize=new ResizeObserver(function(){if(!viewport.isConnected){resize.disconnect();return;}scheduleViewport();});plots.forEach(function(entry){resize.observe(entry.viewport);});host._viewportResize=resize;}
   curationAxisControls(host,axisState,specs,function(){renderCurationSupplyGraph(host,context,values,temperature,pressure,wide,axisState);},false);
 }
 function renderCurationCylinderComponents(host,context,rows,phase,wide,axesFor){
@@ -4675,27 +4708,28 @@ function mountCurationSupply(box,data,host,points,region){
     [['10m','10분'],['30m','30분'],['60m','60분'],['6h','6시간'],['12h','12시간'],['day','1일']].forEach(function(pair){var option=document.createElement('option');option.value=pair[0];option.textContent=pair[1];sharedScale.appendChild(option);});
     sharedScale.value=state.dragXScale||'60m';sharedScale.onchange=function(){state.dragXScale=sharedScale.value;axes.forEach(function(axis,key){if(JSON.parse(key)[0]===scoreRegionKey(region))axis.xScale=state.dragXScale;});if(state.open)render();};sharedAxis.appendChild(sharedScale);controls.before(sharedAxis);
   }
+  var loadReference=null,reloadAfterLoad=false;
   if(region.selectedMean){
     var comparison=document.createElement('div');comparison.className='curation-reference-controls';comparison.style.cssText='font-size:12px;margin:10px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center';
-    comparison.innerHTML='<b>조회기간 평균 비교</b><button type="button" class="btn soft curation-reference-pick">산점도에서 기간 선택</button><output class="curation-reference-period"></output><button type="button" class="btn primary curation-reference-apply">평균 조회·표시</button><button type="button" class="btn soft curation-reference-clear">비교 해제</button><span class="curation-reference-status" role="status"></span>';
+    comparison.innerHTML='<b>조회기간 평균 비교</b><button type="button" class="btn soft curation-reference-pick">산점도에서 기간 선택</button><output class="curation-reference-period"></output><span class="curation-reference-status" role="status"></span>';
     controls.before(comparison);
-    var referencePeriod=comparison.querySelector('.curation-reference-period'),referenceApply=comparison.querySelector('.curation-reference-apply'),referenceStatus=comparison.querySelector('.curation-reference-status'),referenceRequest=0,referenceSelectionKey;
+    var referencePeriod=comparison.querySelector('.curation-reference-period'),referenceStatus=comparison.querySelector('.curation-reference-status'),referenceRequest=0,referenceSelectionKey;
     function updateReferencePeriod(){
       var period=box._referenceSelection&&box._referenceSelection.referencePeriod;
-      referencePeriod.textContent=period?scoreRegionTime(period.from)+' ~ '+scoreRegionTime(period.to):'종합 산점도 X축에서 시작·끝을 클릭하세요.';
+      referencePeriod.textContent=period?scoreRegionTime(period.from)+' ~ '+scoreRegionTime(period.to):'미선택 · 선택 분석구간 자체의 평균 사용';
       var selectionKey=period?JSON.stringify([period.from,period.to]):'';
       if((referenceSelectionKey!==undefined&&referenceSelectionKey!==selectionKey)||(state.referencePoints&&(!period||period.from!==state.referenceFrom||period.to!==state.referenceTo))){
-        referenceRequest++;referenceApply.disabled=false;state.referencePoints=null;referenceStatus.textContent='기간이 변경되었습니다. 평균 조회·표시를 눌러주세요.';if(state.open)render();
+        referenceRequest++;state.referencePoints=null;state.referenceFrom='';state.referenceTo='';referenceStatus.textContent='비교기간이 변경되었습니다. 함께 분석합니다.';if(state.open){if(button.disabled)reloadAfterLoad=true;else button.click();}
       }
       referenceSelectionKey=selectionKey;
     }
     comparison.querySelector('.curation-reference-pick').onclick=function(){box.dispatchEvent(new CustomEvent('scatter-reference-pick'));};
     box.addEventListener('scatter-reference-change',updateReferencePeriod,{signal:controller.signal});updateReferencePeriod();
-    referenceApply.onclick=async function(){
+    loadReference=async function(){
       var period=box._referenceSelection&&box._referenceSelection.referencePeriod;
-      if(!period){referenceStatus.textContent='종합 산점도 X축에서 평균 비교기간의 시작·끝을 먼저 클릭하세요.';return;}
+      if(!period){state.referencePoints=null;state.referenceFrom='';state.referenceTo='';referenceStatus.textContent='선택 분석구간의 평균·표준편차로 이상 웨이퍼 선별';return true;}
       var from=period.from,to=period.to,start=Date.parse(from),end=Date.parse(to);
-      var request=++referenceRequest;referenceApply.disabled=true;referenceStatus.textContent='조회기간 자료 조회 중…';
+      var request=++referenceRequest;state.referencePoints=null;referenceStatus.textContent='조회기간 자료 조회 중…';
       try{
         var scope=new Set(context.points.map(function(p){return JSON.stringify([sensorTrendEquipment(p),p.chamber,p.mean_recipe||p.recipe]);})),seen=new Set();
         var referencePoints=(period.points||[]).filter(function(p){var time=Date.parse(p.ts),id=key(p);if(seen.has(id)||!isFinite(time)||time<start||time>end||!scope.has(JSON.stringify([sensorTrendEquipment(p),p.chamber,p.mean_recipe||p.recipe])))return false;seen.add(id);return true;});
@@ -4709,11 +4743,11 @@ function mountCurationSupply(box,data,host,points,region){
           if(batch.some(function(p){return !cache[p.date+'/'+p.wid];}))throw Error('일부 웨이퍼 자료가 누락되었습니다. 다시 조회하세요.');
         }
         state.referenceFrom=from;state.referenceTo=to;state.referencePoints=referencePoints;
-        referenceStatus.textContent='조회 완료 · '+referencePoints.length+'매 · 비교구간 평균·표준편차로 이상 웨이퍼 선별';if(state.open)render();
+        referenceStatus.textContent='자동 조회 완료 · '+referencePoints.length+'매 · 비교구간 평균·표준편차로 이상 웨이퍼 선별';return true;
       }catch(e){if(live()&&request===referenceRequest)referenceStatus.textContent=e.message;}
-      finally{if(request===referenceRequest)referenceApply.disabled=false;}
+      return false;
     };
-    comparison.querySelector('.curation-reference-clear').onclick=function(){referenceRequest++;referenceApply.disabled=false;state.referencePoints=null;state.referenceFrom='';state.referenceTo='';referenceStatus.textContent='비교 표시를 해제했습니다. 평균 조회·표시를 누르면 다시 표시됩니다.';updateReferencePeriod();if(state.open)render();};
+
   }
   // Rebuilding the result must not reset the user's reading position.
   function renderAtSensor(input){
@@ -4743,7 +4777,7 @@ function mountCurationSupply(box,data,host,points,region){
     var rows=analysis?analysis.rows:rawRows,detected=region.selectedMean?null:detectCurationSensors(context.lot?rows.filter(function(r,i){return context.roles[i]==='normal';}).concat(rows.filter(function(r,i){return context.roles[i]==='selected';})):rows,context.normal.length,state.phase);
     if(region.selectedMean){
       var excluded=state.excludedSensors||[];
-      var auto=analysis.auto,phaseNames={supply:'가압',wait:'대기',process:'공정',discharge:'배출'};if(!auto.best){controls.textContent='가압·대기·공정·배출 자동 비교 완료';status.textContent='표시 '+rows.length+'매 · 계산 '+analysis.analysisCount+'매 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외');chart.textContent=!context.referenceData?'평균 비교기간을 선택하고 평균 조회·표시를 눌러주세요.':auto.results.some(function(r){return r.result.tested;})?'평균 비교구간 기준에서 벗어난 공정·센서가 없습니다.':'평균 비교구간의 같은 설비·챔버·레시피별 유효 자료가 부족합니다. (기준 5매 이상 · 유효율 80% 이상)';return;}detected={matched:auto.sensors.length,sensors:curationPhaseTopSensors(auto.sensors,excluded),tested:auto.results.reduce(function(n,r){return n+r.result.tested;},0),insufficient:auto.results.reduce(function(n,r){return n+r.result.insufficient;},0)};}
+      var auto=analysis.auto,phaseNames={supply:'가압',wait:'대기',process:'공정',discharge:'배출'};if(!auto.best){controls.textContent='가압·대기·공정·배출 자동 비교 완료';status.textContent='표시 '+rows.length+'매 · 계산 '+analysis.analysisCount+'매 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외');chart.textContent=(context.referenceData?'평균 비교구간':'선택 분석구간 평균')+' 기준 · '+(auto.results.some(function(r){return r.result.tested;})?'기준에서 벗어난 공정·센서가 없습니다.':'같은 설비·챔버·레시피별 유효 자료가 부족합니다. (기준 5매 이상 · 유효율 80% 이상)');return;}detected={matched:auto.sensors.length,sensors:curationPhaseTopSensors(auto.sensors,excluded),tested:auto.results.reduce(function(n,r){return n+r.result.tested;},0),insufficient:auto.results.reduce(function(n,r){return n+r.result.insufficient;},0)};}
     controls.innerHTML='<span style="font-size:12px">센서 자동 감지 '+(region.selectedMean?auto.sensors.length:detected.sensors.length)+'개 / 비교 가능 '+detected.tested+'개 · 자료 부족 '+detected.insufficient+'개</span>';
 
     if(region.selectedMean){
@@ -4756,10 +4790,11 @@ function mountCurationSupply(box,data,host,points,region){
     }
     chart.innerHTML='<details style="font-size:12px;margin:8px 0"><summary>센서 자동 감지 기준</summary><div style="line-height:1.7;padding:6px 0">센서별 선택 공정 스텝 평균을 직전 정상 웨이퍼와 비교합니다. 정상·선택 각각 유효 5매 이상, 자료 유효율 80% 이상이 필요합니다. 정상 평균과의 차이가 max(정상 표준편차의 3배, 정상 평균 절댓값의 1%, 0.000000001)를 초과하고 선택 웨이퍼의 80% 이상이 같은 방향으로 초과할 때 감지합니다. 표준편차는 모집단 기준(ddof=0)입니다. 점수나 불량 판정은 바꾸지 않습니다.</div></details>';
     if(context.lot)chart.innerHTML=chart.innerHTML.replace(/직전 정상/g,'정상').replace(/정상/g,'이전 정상 LOT').replace(/선택 웨이퍼/g,'선택 LOT 웨이퍼');
-    if(region.selectedMean)chart.innerHTML='<details style="font-size:12px;margin:8px 0"><summary>평균 비교구간 기준</summary><p>같은 설비·챔버·레시피·공정의 비교구간 유효 5매 이상(유효율 80% 이상)에서 평균·모집단 표준편차를 계산합니다. 선택 웨이퍼의 센서값이 비교구간 평균에서 max(표준편차 3배, 평균 절댓값 1%, 0.000000001)를 초과해 벗어나면 선별합니다. 비교 기준이 없는 그룹은 선별하지 않습니다. 왼쪽 비교 그래프는 최대 240매를 간격 표시하며 통계는 전체 자료로 계산합니다.</p></details>';
+    if(region.selectedMean)chart.innerHTML='<details style="font-size:12px;margin:8px 0"><summary>평균 비교구간 기준</summary><p>같은 설비·챔버·레시피·공정의 비교구간 유효 5매 이상(유효율 80% 이상)에서 평균·모집단 표준편차를 계산합니다. 선택 웨이퍼의 센서값이 비교구간 평균에서 max(표준편차 3배, 평균 절댓값 1%, 0.000000001)를 초과해 벗어나면 선별합니다. 비교 기준이 없는 그룹은 선별하지 않습니다. 왼쪽 비교 그래프도 같은 점·막대·시간 단위를 사용하며, 가로 스크롤로 전체 웨이퍼를 확인할 수 있습니다.</p></details>';
+    if(region.selectedMean&&!context.referenceData)chart.innerHTML=chart.innerHTML.replace(/평균 비교구간 기준/g,'선택 분석구간 평균 기준').replace('왼쪽 비교 그래프도 같은 점·막대·시간 단위를 사용하며, 가로 스크롤로 전체 웨이퍼를 확인할 수 있습니다.','기간을 별도로 선택하면 해당 기간의 평균·표준편차를 기준으로 다시 분석합니다.').replace(/비교구간/g,'선택 분석구간');
     var base=rows.map(function(r){return curationSupplyValues(r,'','',state.phase);}),missing=base.filter(function(v){return !v.steps.length;}).length;
     status.textContent=(context.normal.length?'기준: 이전 정상 LOT '+region.normalLot.lot+' · ':'이전 정상 LOT 없음 · 비교 불가 · ')+'조회 완료 · '+context.points.length+'매 · 선택 공정 구간 확인 불가 '+missing+'매 · 소요시간 없음 '+base.filter(function(v){return v.seconds===null;}).length+'매';
-    if(region.selectedMean)status.textContent='평균 비교구간 기준 · 표시 '+context.points.length+'매 · 계산 '+analysis.analysisCount+'매 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외(흐리게 표시)')+' · 기준 '+analysis.referenceCount+'매 · 4개 공정 비교';
+    if(region.selectedMean)status.textContent=(context.referenceData?'평균 비교구간':'선택 분석구간 평균')+' 기준 · 표시 '+context.points.length+'매 · 계산 '+analysis.analysisCount+'매 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외(흐리게 표시)')+' · 기준 '+(context.referenceData?analysis.referenceCount:analysis.analysisCount)+'매 · 4개 공정 비교';
     var issue=base.find(function(v){return v.reason;});if(issue&&!region.selectedMean)status.textContent+=' ('+issue.reason+')';
     if(region.selectedMean&&!auto.sensors.some(function(item){return item.phase===state.dragPhase;})){chart.textContent=phaseNames[state.dragPhase]+' 공정에서 제외 조건을 반영한 이상 센서가 없습니다.';return;}
     if(!region.selectedMean&&!detected.sensors.length){
@@ -4767,7 +4802,7 @@ function mountCurationSupply(box,data,host,points,region){
       note.textContent=!detected.total?'비교할 센서 자료가 없습니다.':!detected.tested?'센서 자동 감지에 필요한 정상·선택 비교 자료가 부족합니다.':'현재 기준에서 높거나 낮아진 센서가 감지되지 않았습니다.';if(context.lot)note.textContent=note.textContent.replace('정상·선택','이전 정상 LOT·선택 LOT');if(region.selectedMean&&excluded.length)note.textContent='제외한 센서를 제외하면 감지 기준을 넘는 센서가 없습니다.';else if(region.selectedMean)note.textContent=!detected.tested?'선택 웨이퍼의 유효 자료가 부족합니다.':'선택 영역 평균에서 기준 이상 벗어난 센서가 없습니다.';chart.appendChild(note);
       var duration=document.createElement('div');chart.appendChild(duration);renderCurationSupplyGraph(duration,context,base,'','',state.wide,sensorAxes(''));return;
     }
-    var info=document.createElement('div');info.className='muted';info.style.cssText='font-size:12px;margin:8px 0';info.textContent=region.selectedMean?'공정 관련 센서 우선 · 같은 우선순위는 이상점 평균 이탈 강도 순 (각 이상점의 비교구간 평균 대비 절대편차 ÷ 감지 기준값의 평균) · 감지 센서 / 분석 가능 센서 (최초 분석 기준) · 관심 없음 선택 시 같은 공정·구역의 다음 순위 표시':'변화가 큰 순서 · 상위 3개 그래프 자동 펼침 · 나머지는 센서명을 누르면 표시';chart.appendChild(info);
+    var info=document.createElement('div');info.className='muted';info.style.cssText='font-size:12px;margin:8px 0';info.textContent=region.selectedMean?'공정 관련 센서 우선 · 같은 우선순위는 이상점 평균 이탈 강도 순 (각 이상점의 기준 평균 대비 절대편차 ÷ 감지 기준값의 평균) · 감지 센서 / 분석 가능 센서 (최초 분석 기준) · 관심 없음 선택 시 같은 공정·구역의 다음 순위 표시':'변화가 큰 순서 · 상위 3개 그래프 자동 펼침 · 나머지는 센서명을 누르면 표시';chart.appendChild(info);
     var previousArea=null,areaPanel=null,areaGroups=[];
     if(region.selectedMean){var phaseResult=auto.results.find(function(r){return r.phase===state.dragPhase;});areaGroups=curationSensorAreas(auto.sensors.filter(function(item){return item.phase===state.dragPhase;}),excluded,phaseResult.result.testedSensors);detected.sensors=areaGroups.flatMap(function(group){var visible=group.sensors.concat(group.ignored).sort(function(a,b){return a.originalRank-b.originalRank;});if(!group.sensors.length)visible.push({area:group.area,exhausted:true});return visible;});}
 
@@ -4794,11 +4829,11 @@ function mountCurationSupply(box,data,host,points,region){
       }
       var part=document.createElement('details');part.className='curation-auto-sensor';part.dataset.sensor=item.sensor;if(item.originalRank)part.dataset.originalRank=item.originalRank;if(item.phase)part.dataset.phase=item.phase;part.style.cssText='border-top:1px solid var(--line);padding:10px 0';
       var heading=document.createElement('summary');heading.style.cssText='cursor:pointer;font-size:14px;font-weight:600';
-      heading.textContent=item.sensor+' · '+(item.direction==='high'?'↑ 높아짐':'↓ 낮아짐')+(context.lot?' · 이전 정상 LOT ':' · 정상 ')+Number(item.normalMean.toPrecision(5))+' → 선택 '+Number(item.selectedMean.toPrecision(5));if(region.selectedMean)heading.textContent=item.phaseRank+'위'+(item.originalRank>item.phaseRank?' (기존 '+item.originalRank+'위)':'')+' · '+item.sensor+' ['+phaseNames[item.phase]+'] · 평균 이탈 강도 '+item.strength.toFixed(2)+'배 · 비교구간 평균 '+Number(item.normalMean.toPrecision(5))+' → 선택 평균 '+Number(item.selectedMean.toPrecision(5))+' · 높은 값 '+item.high+'매 / 낮은 값 '+item.low+'매';part.appendChild(heading);
+      heading.textContent=item.sensor+' · '+(item.direction==='high'?'↑ 높아짐':'↓ 낮아짐')+(context.lot?' · 이전 정상 LOT ':' · 정상 ')+Number(item.normalMean.toPrecision(5))+' → 선택 '+Number(item.selectedMean.toPrecision(5));if(region.selectedMean)heading.textContent=item.phaseRank+'위'+(item.originalRank>item.phaseRank?' (기존 '+item.originalRank+'위)':'')+' · '+item.sensor+' ['+phaseNames[item.phase]+'] · 평균 이탈 강도 '+item.strength.toFixed(2)+'배 · '+(context.referenceData?'비교구간':'선택구간')+' 평균 '+Number(item.normalMean.toPrecision(5))+' → 선택 평균 '+Number(item.selectedMean.toPrecision(5))+' · 높은 값 '+item.high+'매 / 낮은 값 '+item.low+'매';part.appendChild(heading);
       if(region.selectedMean){var ignoreLabel=document.createElement('label');ignoreLabel.style.cssText='display:inline-flex;align-items:center;gap:4px;margin-left:12px;font-size:12px;font-weight:400;cursor:pointer';var ignore=document.createElement('input');ignore.type='checkbox';ignore.className='curation-ignore-sensor';ignore.dataset.sensor=item.sensor;ignore.setAttribute('aria-label',item.sensor+' 관심 없음');ignoreLabel.appendChild(ignore);ignoreLabel.appendChild(document.createTextNode('관심 없음'));ignoreLabel.addEventListener('click',function(e){e.stopPropagation();});ignore.addEventListener('keydown',function(e){e.stopPropagation();});ignore.onchange=function(){if(!ignore.checked)return;state.excludedSensors=Array.from(new Set((state.excludedSensors||[]).concat([curationSensorExclusionKey(item.phase,item.sensor)])));state.areaOpen=state.areaOpen||{};state.areaOpen[item.phase+':'+item.area]=true;renderAtSensor(ignore);};heading.appendChild(ignoreLabel);}
       if(region.selectedMean){var out=document.createElement('div');out.style.cssText='font-size:12px;overflow-wrap:anywhere';out.textContent=item.outliers.map(function(o){return context.points[o.index].wafer_id+' ('+Number(o.value.toPrecision(5))+')';}).join(', ');part.appendChild(out);}
       var panel=document.createElement('div');part.appendChild(panel);(region.selectedMean?areaPanel:chart).appendChild(part);var drawn=false,ownArea=region.selectedMean?areaPanel:null;
-      function draw(){if(drawn||!part.open||(ownArea&&!ownArea.open))return;drawn=true;var pressure=scSensorGroup(item.sensor)==='pressure';var values=rows.map(function(r){return curationSupplyValues(r,pressure?'':item.sensor,pressure?item.sensor:'',item.phase||state.phase);});var graphContext=region.selectedMean?Object.assign({},context,{outlierIndices:item.outliers.map(function(o){return o.index;}),ngIndices:item.ngIndices||[],referenceData:context.referenceData?Object.assign({},context.referenceData,{phase:item.phase||state.phase}):null}):context;if(item.sensor===CURATION_CYLINDER)renderCurationCylinderComponents(panel,graphContext,rows,item.phase||state.phase,state.wide,function(name){return sensorAxes(name,item.phase);});else renderCurationSupplyGraph(panel,graphContext,values,pressure?'':item.sensor,pressure?item.sensor:'',state.wide,sensorAxes(item.sensor,item.phase));}
+      function draw(){if(drawn||!part.open||(ownArea&&!ownArea.open))return;drawn=true;var pressure=scSensorGroup(item.sensor)==='pressure';var values=rows.map(function(r){return curationSupplyValues(r,pressure?'':item.sensor,pressure?item.sensor:'',item.phase||state.phase);});var graphContext=region.selectedMean?Object.assign({},context,{outliers:item.outliers,outlierIndices:item.outliers.map(function(o){return o.index;}),ngIndices:item.ngIndices||[],referenceData:context.referenceData?Object.assign({},context.referenceData,{phase:item.phase||state.phase}):null}):context;if(item.sensor===CURATION_CYLINDER)renderCurationCylinderComponents(panel,graphContext,rows,item.phase||state.phase,state.wide,function(name){return sensorAxes(name,item.phase);});else renderCurationSupplyGraph(panel,graphContext,values,pressure?'':item.sensor,pressure?item.sensor:'',state.wide,sensorAxes(item.sensor,item.phase));}
       part.addEventListener('toggle',draw);if(ownArea)ownArea.addEventListener('toggle',draw);if(region.selectedMean||index<3){part.open=true;draw();}
     });
   }
@@ -4812,8 +4847,8 @@ function mountCurationSupply(box,data,host,points,region){
       (result.wafers||[]).forEach(function(row){cache[row.date+'/'+row.wid]=row;});
       if(batch.some(function(p){return !cache[p.date+'/'+p.wid];}))throw Error('일부 웨이퍼 응답이 누락되었습니다. 다시 조회하세요.');
     }
-    if(live()){state.open=true;render();}
-  }catch(e){if(live())status.textContent='조회 실패: '+e.message;}finally{button.disabled=false;}};
+    if(live()){state.open=true;if(loadReference&&!await loadReference()){if(live()){chart.textContent='비교구간 자료를 불러오지 못해 분석을 중단했습니다. 비교기간을 확인하고 다시 분석하세요.';status.textContent='비교구간 조회 실패';}return;}if(live())render();}
+  }catch(e){if(live())status.textContent='조회 실패: '+e.message;}finally{button.disabled=false;if(reloadAfterLoad&&live()){reloadAfterLoad=false;button.click();}}};
   if(state.open)button.click();
 }
 
@@ -4879,7 +4914,7 @@ function mountScatterDrag(box,data,points,positions){
   if(box.id!=='drillTrendChart'&&(!box._modelChart||box._scoreMode!=='integrated'))return;
   if(box._dragAnalysis&&box._dragAnalysis._curationSupplyAbort)box._dragAnalysis._curationSupplyAbort.abort();
   var scroll=box.querySelector('.sc-scroll'),svg=scroll&&scroll.querySelector('svg');if(!svg)return;
-  var controls=document.createElement('div');controls.style.cssText='margin:10px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap';controls.innerHTML='<button type="button" class="btn soft scatter-full-analysis">전체분석 REF 비교</button><label>선택 대상 <select class="scatter-pick-mode"><option value="analysis">분석 구간</option><option value="reference">평균 비교기간</option></select></label><b>구간 분석</b><button class="btn primary scatter-range-analyze">선택 구간 분석</button><button class="btn soft scatter-drag-clear">전체 구간 해제</button><span class="muted">X축에서 시작·끝 클릭 · 여러 구간 통합 분석</span><span class="scatter-range-status" role="status"></span><div class="scatter-range-list" style="width:100%;display:flex;gap:8px;flex-wrap:wrap"></div>';scroll.before(controls);
+  var controls=document.createElement('div');controls.style.cssText='margin:10px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap';controls.innerHTML='<label>선택 대상 <select class="scatter-pick-mode"><option value="analysis">분석 구간</option><option value="reference">평균 비교기간</option></select></label><b>구간 분석</b><button class="btn primary scatter-range-analyze">선택 구간 분석</button><button type="button" class="btn soft scatter-full-analysis">전체분석</button><button class="btn soft scatter-drag-clear">전체 구간 해제</button><span class="muted">X축에서 시작·끝 클릭 · 여러 구간 통합 분석</span><span class="scatter-range-status" role="status"></span><div class="scatter-range-list" style="width:100%;display:flex;gap:8px;flex-wrap:wrap"></div>';scroll.before(controls);
   var result=document.createElement('section');result.className='scatter-drag-result';scroll.after(result);box._dragAnalysis=result;result._data=data;
   var source=data._stepSource||data,membership=JSON.stringify(points.map(function(p){return [sensorTrendEquipment(p),p.chamber,p.recipe,p.wafer_id,p.ts];}));
   var saved=box._curationRangeSelection;
@@ -4890,7 +4925,7 @@ function mountScatterDrag(box,data,points,positions){
   var pickMode=controls.querySelector('.scatter-pick-mode');pickMode.value=saved.pickMode||'analysis';result._referenceSelection=saved;
   pickMode.onchange=function(){saved.pickMode=pickMode.value;start=null;paint();};
   result.addEventListener('scatter-reference-pick',function(){pickMode.value='reference';pickMode.onchange();scroll.scrollIntoView({behavior:'smooth',block:'center'});pickMode.focus({preventScroll:true});});
-  result.addEventListener('scatter-reference-clear',function(){referenceRange=null;saved.referenceRange=null;saved.referencePeriod=null;start=null;paint();result.dispatchEvent(new CustomEvent('scatter-reference-change'));if(window.FullAnalysis)window.FullAnalysis.clearRef();});
+  result.addEventListener('scatter-reference-clear',function(){referenceRange=null;saved.referenceRange=null;saved.referencePeriod=null;start=null;paint();result.dispatchEvent(new CustomEvent('scatter-reference-change'));if(window.FullAnalysis){window.FullAnalysis.clearRef();if(window.FullAnalysis.clearSelection)window.FullAnalysis.clearSelection();}});
   function updateReference(){
     var selected=referenceRange?points.filter(function(p,i){return positions[i].x>=referenceRange[0]-1e-6&&positions[i].x<=referenceRange[1]+1e-6&&isFinite(Date.parse(p.ts));}).slice().sort(function(a,b){return Date.parse(a.ts)-Date.parse(b.ts);}):[];
     if(!selected.length)return false;
@@ -4906,12 +4941,12 @@ function mountScatterDrag(box,data,points,positions){
   function label(x){var nearest=0;positions.forEach(function(p,i){if(Math.abs(p.x-x)<Math.abs(positions[nearest].x-x))nearest=i;});return points[nearest]?scoreRegionTime(points[nearest].ts):'';}
   function chosen(){var groups=curationRangeGroups(points,positions,ranges);return groups.length?groups[0].rows:[];}
   function paint(){remember();overlay.innerHTML='';list.innerHTML='';ranges.forEach(function(r,i){var rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('x',r[0]);rect.setAttribute('y','26');rect.setAttribute('width',Math.max(1,r[1]-r[0]));rect.setAttribute('height',Math.max(0,H-64));rect.setAttribute('fill','#3b82f6');rect.setAttribute('fill-opacity','.12');rect.setAttribute('stroke','#2563eb');overlay.appendChild(rect);var button=document.createElement('button');button.className='btn soft';button.textContent='구간 '+(i+1)+' · '+label(r[0])+' ~ '+label(r[1])+' ×';button.title='이 구간 삭제 (시각은 인접 웨이퍼 기준)';button.onclick=function(){ranges.splice(i,1);invalidate();paint();};list.appendChild(button);});status.textContent=start!==null?'끝 지점을 클릭하세요.':ranges.length+'개 구간 · 분석 대상 '+chosen().length+'매 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외');if(start!==null){var line=document.createElementNS('http://www.w3.org/2000/svg','line');line.setAttribute('x1',start);line.setAttribute('x2',start);line.setAttribute('y1',26);line.setAttribute('y2',H);line.setAttribute('stroke','#2563eb');line.setAttribute('stroke-dasharray','4 3');overlay.appendChild(line);}}
-  controls.querySelector('.scatter-full-analysis').onclick=function(){if(!saved.referencePeriod){status.textContent='평균 비교기간의 시작·끝을 먼저 클릭하세요.';return;}if(window.FullAnalysis)window.FullAnalysis.saveRef(saved.referencePeriod,data.model_id);switchView('full-analysis');};
+  controls.querySelector('.scatter-full-analysis').onclick=function(){var selectedGroup=curationRangeGroups(points,positions,ranges)[0],selected=selectedGroup?selectedGroup.rows:[];if(!selected.length){status.textContent='분석 구간의 시작·끝을 먼저 선택하세요.';return;}if(window.FullAnalysis&&window.FullAnalysis.setSelection){if(!window.FullAnalysis.setSelection({analysis:{points:selected,timeSegments:selectedGroup.timeSegments},reference:saved.referencePeriod},data.model_id)){status.textContent='선택한 분석 구간과 비교구간을 확인하세요.';return;}}else if(window.FullAnalysis)window.FullAnalysis.saveRef(saved.referencePeriod,data.model_id);switchView('full-analysis');};
   var paintAnalysis=paint;
   paint=function(){
-    paintAnalysis();controls.querySelector('.scatter-full-analysis').disabled=!saved.referencePeriod;
+    paintAnalysis();controls.querySelector('.scatter-full-analysis').disabled=!ranges.length;
     if(referenceRange){var rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('class','scatter-reference-shade');rect.setAttribute('x',referenceRange[0]);rect.setAttribute('y','26');rect.setAttribute('width',Math.max(1,referenceRange[1]-referenceRange[0]));rect.setAttribute('height',Math.max(0,H-64));rect.setAttribute('fill','#7c3aed');rect.setAttribute('fill-opacity','.08');rect.setAttribute('stroke','#7c3aed');overlay.appendChild(rect);}
-    if(pickMode.value==='reference')status.textContent=start!==null?'평균 비교기간의 끝 지점을 클릭하세요.':saved.referencePeriod?'평균 비교기간: '+scoreRegionTime(saved.referencePeriod.from)+' ~ '+scoreRegionTime(saved.referencePeriod.to)+' · 평균 조회·표시를 눌러주세요.':'평균 비교기간의 시작 지점을 클릭하세요.';
+    if(pickMode.value==='reference')status.textContent=start!==null?'평균 비교기간의 끝 지점을 클릭하세요.':saved.referencePeriod?'평균 비교기간: '+scoreRegionTime(saved.referencePeriod.from)+' ~ '+scoreRegionTime(saved.referencePeriod.to)+' · 선택 구간 분석 시 함께 조회합니다.':'평균 비교기간의 시작 지점을 클릭하세요.';
   };
   controls.querySelector('.scatter-drag-clear').onclick=function(){ranges=[];start=null;pickMode.value='analysis';saved.pickMode='analysis';result.dispatchEvent(new CustomEvent('scatter-reference-clear'));invalidate();paint();};
   hit.addEventListener('click',function(e){
@@ -4927,22 +4962,28 @@ function mountScatterDrag(box,data,points,positions){
     invalidate();saved.analyzed=true;var groups=curationRangeGroups(points,positions,ranges);
     result.innerHTML='<h2 style="font-size:16px">선택 구간 센서 변화 분석</h2>';if(!groups.length){result.appendChild(document.createTextNode('선택 구간에 분석 가능한 웨이퍼가 없습니다.'));return;}
     var region=groups[0],panel=document.createElement('div'),note=document.createElement('p');result.appendChild(panel);
-    note.textContent='비교 기준: 선택한 '+region.rangeCount+'개 구간을 합친 '+region.rows.length+'매의 센서별 평균 (중복 웨이퍼 제외 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외')+' · LOT 구분 없음)';panel.appendChild(note);
+    if(window.FullAnalysis&&window.FullAnalysis.setSelection)window.FullAnalysis.setSelection({analysis:{points:region.rows,timeSegments:region.timeSegments},reference:saved.referencePeriod},data.model_id);
+    note.textContent='선택한 '+region.rangeCount+'개 구간을 합친 '+region.rows.length+'매를 '+(saved.referencePeriod?'평균 비교구간':'선택 분석구간 평균')+' 기준으로 분석합니다. (중복 웨이퍼 제외 · LOT 첫 장 '+(dispFirstOn()?'포함':'제외')+' · LOT 구분 없음)';panel.appendChild(note);
     mountCurationSupply(result,data,panel,points,region);var load=panel.querySelector('.curation-supply-load');if(load&&!load.disabled)load.click();
   };paint();
   if(saved.analyzed&&ranges.length)controls.querySelector('.scatter-range-analyze').click();
 }
 
 function scatterModelPoint(p,mode,bands){
-  var c=(p.score_components||{})[mode],value=c&&c.available&&componentHasRatio(c)?componentRatio(c):null;
+  var c=(p.score_components||{})[mode],value=normalizedComponentRatio(c);
   bands=bands||{warn:2,crit:3};
-  return Object.assign({},p,{ratio:value,ratio_x:value,ratio_thr:value,
+  return Object.assign({},p,{ratio:value,ratio_x:value,ratio_thr:value,_modelScore:c,
     band:value===null?'na':value>=Number(bands.crit||3)?'crit':value>=Number(bands.warn||2)?'warn':value>=1?'caution':'ok',
     verdict:value===null?'NA':value>=1?'NG':'OK'});
 }
 function scatterModelMissing(d,mode){
-  var reasons=new Set();(d.points||[]).forEach(function(p){var c=(p.score_components||{})[mode];reasons.add(c&&c.reason||'저장된 모델 점수 없음');});
+  var reasons=new Set();(d.points||[]).forEach(function(p){var c=(p.score_components||{})[mode];reasons.add(c&&(c.normalization_reason||c.reason)||'정규화 정보 없음');});
   return Array.from(reasons).join(' · ');
+}
+function scatterMissingDetail(data,mode){
+  if(mode!=='integrated')return scatterModelMissing(data,mode);
+  var reasons={};((data.points||[]).length?data.points:[{}]).forEach(function(point){var missing=integratedPoint(point,false)._integrated.missing_models;Object.keys(missing).forEach(function(kind){if(!reasons[kind])reasons[kind]=new Set();reasons[kind].add(missing[kind]);});});
+  Object.keys(reasons).forEach(function(kind){reasons[kind]=Array.from(reasons[kind]).join(' / ');});return auxiliaryMissingDetail(reasons);
 }
 function bindModelScatterScroll(chart,onlyScroll){
   var owner=chart._scatterOwner;if(!owner)return;
@@ -5015,10 +5056,10 @@ function openScatterComparison(owner){
       var heading=document.createElement('h3');heading.style.cssText='margin:0;font-size:14px;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';heading.textContent=model[1]+' 산점도';
       var chart=document.createElement('div');chart.style.cssText='flex:1;min-width:0;min-height:0;overflow:hidden';chart._comparison=true;chart._modelChart=true;chart._scoreMode=model[0];chart._scatterExpanded=true;
       card.appendChild(heading);card.appendChild(chart);body.appendChild(card);
-      drawScatter(chart,data,Object.assign({},owner._opts));heading.textContent+=' · '+(chart._comparisonPointCount||0)+'매';if(!legend&&chart._comparisonLegend)legend=chart._comparisonLegend;
+      drawScatter(chart,data,Object.assign({},owner._modelPanels[model[0]].chart._opts||owner._opts));heading.textContent+=' · '+(chart._comparisonPointCount||0)+'매';if(!legend&&chart._comparisonLegend)legend=chart._comparisonLegend;
       chart.addEventListener('click',function(event){if(event.target.closest('g[onclick]'))close();});
     });
-    footer.textContent='전체 조회기간 · Y축 0~3 (3 초과는 상단 표시) · 점 클릭 시 상세 진단';
+    footer.textContent='전체 조회기간 · Y축은 각 산점도 설정 적용 (기본 3) · 상한 초과는 상단 표시 · 점 클릭 시 상세 진단';
     if(legend){legend.style.margin='2px 0 0';legend.style.fontSize='11px';footer.appendChild(legend);}
   }
   function schedule(){if(frame!==null)return;frame=requestAnimationFrame(function(){frame=null;render();});}
@@ -5104,9 +5145,11 @@ function drawScatterPlot(box,d,opts){
   //   숨은 서브트리의 필터를 못 그려 점이 통째로 안 보였다(새로고침 후엔 정상인 증상).
   var FID='dsh'+(window.__dshSeq=(window.__dshSeq||0)+1);
   var scoreMode=box._modelChart?box._scoreMode:INTEGRATED_SCORE_MODE;
+  if(scoreMode==='tcn'&&box._rawTCN)scoreMode='original';
   var pts=(d.points||[]);
   if(scoreMode==='integrated')pts=pts.map(function(p){return integratedPoint(p,!!d._stepKey,(d.rule||{}).bands);});
-  else if(scoreMode==='step_time'||scoreMode==='cylinder')pts=pts.map(function(p){return scatterModelPoint(p,scoreMode,(d.rule||{}).bands);});
+  else if(scoreMode==='tcn'||scoreMode==='step_time'||scoreMode==='cylinder')pts=pts.map(function(p){return scatterModelPoint(p,scoreMode,(d.rule||{}).bands);});
+  if(scoreMode==='original'&&box._scoreMode==='tcn')pts=pts.map(function(p){var c=(p.score_components||{}).tcn,raw=c&&(c.raw_ratio_infinite?Infinity:c.raw_ratio!=null?c.raw_ratio:componentRatio(c));return Object.assign({},p,{ratio:raw==null?p.ratio:raw,ratio_x:raw==null?p.ratio_x:raw,_modelScore:c});});
   pts=pts.filter(function(p){return p.ratio!=null;});
   if(box._comparison)box._comparisonPointCount=pts.length;
   pts.sort(function(a,b){return String(a.ts||'').localeCompare(String(b.ts||''));});   // 끝시각 오름차순
@@ -5117,7 +5160,7 @@ function drawScatterPlot(box,d,opts){
   // ★ 표시 판정 규칙(서버 단일 소스): 모드(raw|per_tp)·임계·밴드. 챔버 보정(σ)은 제거됨.
   var RULE=(d&&d.rule)||SC_RULE||{mode:'raw',bands:{warn:1.05,crit:1.2},thr_scale:{},thr_abs:{}};
   SC_RULE=RULE; setBands(RULE.bands);
-  var PERTP=(scoreMode==='original'||scoreMode==='tcn')&&!d._stepKey&&(RULE.mode==='per_tp');
+  var PERTP=scoreMode==='original'&&!d._stepKey&&(RULE.mode==='per_tp');
   var BW=Number((RULE.bands||{}).warn)||2, BC=Number((RULE.bands||{}).crit)||3;
   var REF=1;                                              // 축은 항상 '임계=1' 정규화(밴드 비교 용이)
   SC_RECIPES=Array.from(new Set((d.points||[]).map(function(p){return p.recipe||'';}).filter(Boolean))).sort();
@@ -5138,7 +5181,8 @@ function drawScatterPlot(box,d,opts){
       box.innerHTML='';
     }
     if(box._modelChart){
-      box.innerHTML='<div class="muted" style="padding:16px">'+esc('표시할 점수가 없습니다. '+scatterModelMissing(d,scoreMode))+'</div>';
+      box.innerHTML='<div class="muted" style="padding:16px">표시할 점수가 없습니다.</div>';var reasons=scatterMissingDetail(d,scoreMode);if(reasons){var reasonToggle=scoreMissingToggle('점수 미적용 사유'+((d.points||[]).length?' · '+d.points.length+'매':''),reasons,box,'_missingReasonsOpen');reasonToggle.classList.add('scatter-model-missing');box.appendChild(reasonToggle);}
+      if(box._scoreMode==='tcn'&&!box._comparison){var rawButton=document.createElement('button');rawButton.className='btn soft sc-tcn-raw';rawButton.textContent='기존 TCN 점수 보기';rawButton.onclick=function(){box._rawTCN=true;drawScatter(box,d,opts);};box.appendChild(rawButton);}
 
     }
     return; }
@@ -5146,8 +5190,8 @@ function drawScatterPlot(box,d,opts){
   var H=compact?150:280,pad={l:50,r:20,t:26,b:38}, ih=H-pad.t-pad.b;
   if(box._comparison){H=Math.max(96,Math.floor(box.clientHeight)-22);ih=H-pad.t-pad.b;}
   var n=pts.length, ys=pts.map(function(p){return p.ratio;}).filter(Number.isFinite);
-  // Display scores above 3 at the top while preserving their actual values.
-  var ymax=3, ymin=0;
+  // Default to 3; cap only the display and preserve actual scores.
+  var ymax=Number(opts.yMax),ymin=0;if(!isFinite(ymax)||ymax<=0)ymax=3;
   // X축: '실제 종료시각' 매핑. 축 범위 = '점이 실제로 찍힌 구간'으로 자동 크롭(양옆 여백 최소).
   //  예: 한달 조회라도 데이터가 하루뿐이면 그 하루 근방만 표시 → 좌우 빈칸 제거.
   var times=pts.map(function(p){var t=new Date(p.ts).getTime(); return isFinite(t)?t:null;});
@@ -5228,7 +5272,7 @@ function drawScatterPlot(box,d,opts){
       +(ng&&!_dim?'<circle class="opt-alert-ring" cx="'+x(i)+'" cy="'+y(vy)+'" r="7.3" stroke="'+({crit:'var(--bad)',warn:'var(--chart-band-warn)',caution:'var(--warn)'}[bd]||'var(--warn)')+'"/>':'')
       +'<path class="opt-point-mark" d="'+mk+'" fill="'+c+'" fill-opacity="'+op.toFixed(3)+'" stroke="'+(_dim?c:(ng?'var(--chart-bg)':c))+'" stroke-width="'+(_dim?0.8:1.4)+'"'
         +(_dim?' stroke-dasharray="2 2" stroke-opacity="0.5"':' filter="url(#'+FID+')"')+'>'
-      +'<title>'+esc(p.wafer_id)+esc(integratedTooltip(p))
+      +'<title>'+esc(p.wafer_id)+esc(integratedTooltip(p))+(p._modelScore?esc('\n'+modelScoreTooltip(p._modelScore)):'')
       +(p.lot_first?(dispFirstOn()?' · LOT 첫 장':' · LOT 첫 장(산포 계산 제외)')
                    :(p.lot?'':' · LOT 미상'))
       +String.fromCharCode(10)
@@ -5305,8 +5349,8 @@ function drawScatterPlot(box,d,opts){
         +SC_SCALE_KEYS.map(function(v){var lab={'10m':'10분','30m':'30분','60m':'60분','6h':'6시간','12h':'12시간','day':'일'}[v];return '<option value="'+v+'"'+(v===scKey?' selected':'')+'>'+lab+'</option>';}).join('')
         +'</select></span>'
       +'<span style="display:flex;gap:5px;align-items:center;white-space:nowrap">Y최대 '
-        +'<input type="number" class="sc-ymax" disabled title="Y축 0~3 고정 · 3 초과 점수는 3에 표시" min="1" step="1" value="'+ymax+'" style="width:60px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;font-size:12px">'
-        +'<button type="button" class="btn soft sc-yauto" disabled style="font-size:11.5px;padding:3px 8px">자동</button></span>'
+        +'<input type="number" class="sc-ymax" aria-label="산점도 Y축 최댓값" title="기본 3 · 설정한 상한을 넘는 점수는 상단에 표시" min="0.000001" step="any" value="'+ymax+'" style="width:60px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;font-size:12px">'
+        +'<button type="button" class="btn soft sc-yauto" style="font-size:11.5px;padding:3px 8px">기본 3</button><span class="sc-yerror" role="status"></span></span>'
       +'<span style="display:flex;gap:4px;align-items:center;white-space:nowrap" title="밴드 경계(임계의 배수). 1~경고=주의, 경고~심각=경고, 심각 이상=심각. 값을 바꾼 뒤 [적용]을 눌러야 반영됩니다.">밴드 '
         +'<input type="number" class="sc-bw" min="1.01" step="0.1" value="'+BW+'" style="width:58px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;font-size:12px" title="경고 시작 배수">'
         +'<span style="opacity:.6">~</span>'
@@ -5348,11 +5392,11 @@ function drawScatterPlot(box,d,opts){
     var comparisonScroll=box.querySelector('.sc-scroll'),comparisonLegend=box.querySelector('.sc-legend');
     box._comparisonLegend=comparisonLegend?comparisonLegend.cloneNode(true):null;box.replaceChildren(comparisonScroll);pinScatterYAxis(comparisonScroll);return;
   }
-  if(scoreMode==='step_time'||scoreMode==='cylinder'){
-    var missing=(d.points||[]).filter(function(p){var c=(p.score_components||{})[scoreMode];return !c||!c.available||!componentHasRatio(c);});
-    if(missing.length){var notice=document.createElement('div');notice.className='muted scatter-model-missing';notice.textContent='점수 미적용 '+missing.length+'매 · '+scatterModelMissing({points:missing},scoreMode);box.prepend(notice);}
+  if(scoreMode==='tcn'||scoreMode==='step_time'||scoreMode==='cylinder'){
+    var missing=(d.points||[]).filter(function(p){var c=(p.score_components||{})[scoreMode];return normalizedComponentRatio(c)===null;});
+    if(missing.length){var notice=scoreMissingToggle('점수 미적용 사유 · '+missing.length+'매',scatterModelMissing({points:missing},scoreMode),box,'_missingReasonsOpen');notice.classList.add('scatter-model-missing');box.prepend(notice);}
   }
-  if(d._stepKey||scoreMode==='integrated'||scoreMode==='step_time'||scoreMode==='cylinder')box.querySelectorAll('.sc-thr,.sc-thr-reset,.sc-trc').forEach(function(el){el.disabled=true;el.title=scoreMode==='integrated'?'종합 점수는 모델별 임계 대비 최댓값이며 판정 기준은 1입니다.':scoreMode==='step_time'||scoreMode==='cylinder'?'모델별 점수는 해당 모델의 임계 대비 비율이며 판정 기준은 1입니다.':'선택 스텝은 학습 OK 평균+3.5σ 임계를 사용합니다.';});
+  if(d._stepKey||scoreMode==='integrated'||scoreMode==='tcn'||scoreMode==='step_time'||scoreMode==='cylinder')box.querySelectorAll('.sc-thr,.sc-thr-reset,.sc-trc').forEach(function(el){el.disabled=true;el.title=scoreMode==='integrated'?'종합 점수는 모델별 임계 대비 최댓값이며 판정 기준은 1입니다.':scoreMode==='step_time'||scoreMode==='cylinder'?'모델별 점수는 해당 모델의 임계 대비 비율이며 판정 기준은 1입니다.':'선택 스텝은 학습 OK 평균+3.5σ 임계를 사용합니다.';});
   mountScatterDrag(box,d,pts,pts.map(function(p,i){return {x:x(i),y:y(Math.min(p.ratio,ymax))};}));
   pinScatterYAxis(box.querySelector('.sc-scroll'));
   bindModelScatterScroll(box);
@@ -5362,8 +5406,15 @@ function drawScatterPlot(box,d,opts){
   syncTrendAnalysis(box,d.points||[],{W:W,H:H,needScroll:needScroll,xs:pts.map(function(p,i){return x(i);}),xlab:xlab});
 
   box.querySelector('.sc-fit').onclick=function(){box._fitWidth=!fit;box._scatterExpanded=true;drawScatter(box,box._data);};
+  if(box._scoreMode==='tcn'){
+    var rawToggle=document.createElement('button');rawToggle.className='btn soft sc-tcn-raw';rawToggle.textContent=box._rawTCN?'정규화 TCN 점수 보기':'기존 TCN 점수 보기';rawToggle.onclick=function(){box._rawTCN=!box._rawTCN;drawScatter(box,d,opts);};box.prepend(rawToggle);
+  }
   var sizeButton=box.querySelector('.sc-size');
   if(sizeButton)sizeButton.onclick=function(){box._scatterExpanded=compact;drawScatter(box,box._data);};
+  var ymaxInput=box.querySelector('.sc-ymax');
+  function applyScatterY(){var v=Number(ymaxInput.value);if(!ymaxInput.validity.valid||!ymaxInput.value.trim()||!isFinite(v)||v<=0){box.querySelector('.sc-yerror').textContent='0보다 큰 최댓값을 입력하세요.';return;}box._opts=Object.assign({},box._opts,{yMax:v});drawScatter(box,box._data,box._opts);if(box._scatterOwner&&box._scatterOwner._scatterComparison)box._scatterOwner._scatterComparison.refresh();}
+  ymaxInput.onchange=applyScatterY;ymaxInput.onkeydown=function(event){if(event.key==='Enter'){event.preventDefault();applyScatterY();}};
+  box.querySelector('.sc-yauto').onclick=function(){ymaxInput.value='3';applyScatterY();};
   var ysc=box.querySelector('.sc-scale');
   if(ysc) ysc.addEventListener('change',function(){
     if(box._scatterOwner){setModelScatterScale(box,ysc.value);return;}
@@ -6129,7 +6180,7 @@ async function openArchive(date,wid,w,row){
 
 // ===================== 설정 뷰 (운영 컨트롤 + 설정) — 로직 이식 =====================
 const $ = s => document.querySelector(s);
-const esc = s => (s||'').replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
+const esc = s => String(s==null?'':s).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
 let MODELS_LOADED=false, REPORT_TIMER=null;
 let SETTINGS_WIRED=false;
 function initSettings(){
@@ -6837,40 +6888,63 @@ async function loadDetail(wid){
   const base='/api/archive/'+date+'/'+encodeURIComponent(wid);
   // ★ 누적 그래프 카드는 없앴다. 대신 스텝 요약을 만든다(그 계산에 웨이퍼 시계열이 필요).
   const g=document.getElementById('dSensors'); g.innerHTML='<div class="empty" style="padding:12px">센서 로드 중…</div>';
-  if(w._selectionMissing&&INTEGRATED_SCORE_MODE!=='integrated'){g.textContent='판정 보류: '+w._selectionMissing;return;}
+  var auxHost=document.getElementById('dAuxModels');if(!auxHost){auxHost=document.createElement('div');auxHost.id='dAuxModels';g.before(auxHost);}auxHost.textContent='보조모델 상세 조회 중…';
+  var selectionMissing=w._selectionMissing&&INTEGRATED_SCORE_MODE!=='integrated';
   var scoreUrl=base+'/sensors-app-score'+(w._selection?'?selection='+encodeURIComponent(JSON.stringify({steps:w._selection.steps,sensors:w._selection.sensors})): '');
-  let s; try{ s=await fetch(scoreUrl,{cache:'no-store'}).then(function(r){if(!r.ok)throw Error('센서 점수 조회 실패');return r.json();}); }catch(e){ s={available:false,sensors:[],process_steps:[],note:'TCN 센서 정보를 불러오지 못했습니다.'}; }
-  if(detailSeq!==DETAIL_SCORE_SEQ)return;
-  var components=null;try{components=await fetch(base+'/score-components',{cache:'no-store'}).then(function(r){if(!r.ok)throw Error();return r.json();});}catch(e){}
-  if(detailSeq!==DETAIL_SCORE_SEQ)return;
-  var auxItems=auxiliarySensorItems(components);
-  if(!s.available&&!auxItems.length){g.textContent=(s.note||'앱점수 기준 데이터가 없습니다.')+(components?' · '+auxiliaryMissingDetail((components.integrated||{}).missing_models||{}):' · 보조모델 상세 조회 실패');return;}
-  if(components){
-    var componentPoint=integratedPoint(Object.assign({},w,{score_components:components}),!!w._selection&&w._totalScoreBasis!=='original');
-    var missing=componentPoint._integrated.missing_models,scoreHeading=document.getElementById('dScore');
-    if(INTEGRATED_SCORE_MODE==='integrated'){document.getElementById('dVerdict').textContent=componentPoint.ratio>=1?'불량':'정상';if(info)Array.from(info.querySelectorAll('tr')).forEach(function(tr){if(tr.children[0].textContent==='이상점수')tr.children[1].textContent=scoreText(componentPoint.ratio)+' / 기준 1.00';if(tr.children[0].textContent==='판정')tr.children[1].textContent=componentPoint.ratio>=1?'불량':'정상';});}
-    if(INTEGRATED_SCORE_MODE==='integrated')scoreHeading.textContent=(componentPoint._integrated.stored_result?'검사 당시 통합 점수 ':'통합 이상 점수 ')+scoreText(componentPoint.ratio)+' / 판정 기준 1.00 · 최대 모델 '+componentPoint._integrated.source_model;
-    var badge=document.createElement('div');badge.className='muted';badge.textContent=auxiliaryMissingText(missing);badge.title=auxiliaryMissingDetail(missing);scoreHeading.appendChild(badge);
-    ['step_time','cylinder'].forEach(function(k){var c=components[k];if(!c||!c.stored_result)return;var note=document.createElement('div');note.className='muted stored-component-status';note.textContent=(k==='step_time'?'스텝시간: ':'실린더: ')+storedComponentNotice(c);note.title=c.current_model_reason||note.textContent;scoreHeading.appendChild(note);});
+  var sensorRequest=selectionMissing?Promise.resolve({available:false,sensors:[],note:'판정 보류: '+w._selectionMissing}):fetch(scoreUrl,{cache:'no-store'}).then(function(r){if(!r.ok)throw Error('센서 점수 조회 실패');return r.json();}).catch(function(){return {available:false,sensors:[],process_steps:[],note:'TCN 센서 정보를 불러오지 못했습니다.'};});
+  async function showComponents(){
+    var components=null,componentError='';try{components=await fetch(base+'/score-components',{cache:'no-store'}).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json();});}catch(e){componentError='보조모델 상세 조회 실패: '+e.message;components=w.score_components||null;}
+    if(detailSeq!==DETAIL_SCORE_SEQ)return;
+    renderDetailAuxiliary(auxHost,components,componentError);
+    if(components){
+      var componentPoint=integratedPoint(Object.assign({},w,{score_components:components}),!!w._selection&&w._totalScoreBasis!=='original');
+      var missing=componentPoint._integrated.missing_models,scoreHeading=document.getElementById('dScore');
+      if(INTEGRATED_SCORE_MODE==='integrated'){document.getElementById('dVerdict').textContent=componentPoint.ratio==null?'정규화 불가':componentPoint.ratio>=1?'불량':'정상';if(info)Array.from(info.querySelectorAll('tr')).forEach(function(tr){if(tr.children[0].textContent==='이상점수')tr.children[1].textContent=scoreText(componentPoint.ratio)+' / 기준 1.00';if(tr.children[0].textContent==='판정')tr.children[1].textContent=componentPoint.ratio==null?'정규화 불가':componentPoint.ratio>=1?'불량':'정상';});}
+      if(INTEGRATED_SCORE_MODE==='integrated')scoreHeading.textContent=(componentPoint._integrated.stored_result?'검사 당시 통합 점수 ':'통합 이상 점수 ')+scoreText(componentPoint.ratio)+' / 판정 기준 1.00 · 최대 모델 '+componentPoint._integrated.source_model;
+      var badge=document.createElement('div');badge.className='muted';badge.textContent=auxiliaryMissingText(missing);badge.title=auxiliaryMissingDetail(missing);scoreHeading.appendChild(badge);
+      ['step_time','cylinder'].forEach(function(k){var c=components[k];if(!c||!c.stored_result)return;var note=document.createElement('div');note.className='muted stored-component-status';note.textContent=(k==='step_time'?'스텝시간: ':'실린더: ')+storedComponentNotice(c);note.title=c.current_model_reason||note.textContent;scoreHeading.appendChild(note);});
+    }
   }
-  if(s.available&&w._selection&&JSON.stringify(s.applied_selection)!==JSON.stringify({steps:w._selection.steps,sensors:w._selection.sensors})){g.textContent='서버가 선택 조건을 적용하지 않았습니다. 앱을 업데이트해 주세요.';return;}
-  renderSensorBars(g,base,(s.sensors||[]).concat(auxItems),{appScore:true,selectedSteps:(s.process_steps||[]).slice()});
-  var note=document.createElement('div');note.className='muted';note.style.cssText='font-size:12px;margin-bottom:10px';
-  note.textContent='검사기간 공통 선택 적용 · 스텝 '+(s.process_steps||[]).join(', ')+' · 학습 정상 평균+3.5σ · 1=임계 · 막대 상한 2 · 상세 그래프 회색 음영=미선택 스텝';g.insertBefore(note,g.firstChild);
+  function showSensors(s){
+    if(detailSeq!==DETAIL_SCORE_SEQ)return;
+    if(s.available&&w._selection&&JSON.stringify(s.applied_selection)!==JSON.stringify({steps:w._selection.steps,sensors:w._selection.sensors})){g.textContent='서버가 선택 조건을 적용하지 않았습니다. 앱을 업데이트해 주세요.';return;}
+    if(!s.available){g.textContent=s.note||'TCN 센서 점수 자료가 없습니다.';return;}
+    renderSensorBars(g,base,(s.sensors||[]),{appScore:true,selectedSteps:(s.process_steps||[]).slice()});
+    var note=document.createElement('div');note.className='muted';note.style.cssText='font-size:12px;margin-bottom:10px';
+    note.textContent='검사기간 공통 선택 적용 · 스텝 '+(s.process_steps||[]).join(', ')+' · 학습 정상 평균+3.5σ · 1=임계 · 막대 상한 2 · 상세 그래프 회색 음영=미선택 스텝';g.insertBefore(note,g.firstChild);
+  }
+  await Promise.all([
+    showComponents().catch(function(e){if(detailSeq===DETAIL_SCORE_SEQ)auxHost.textContent='모델 그래프 표시 실패: '+e.message;}),
+    sensorRequest.then(showSensors).catch(function(e){if(detailSeq===DETAIL_SCORE_SEQ)g.textContent='센서 그래프 표시 실패: '+e.message;})
+  ]);
 }
 // 센서별 이상점수 바 뷰(2열) + 클릭 시 개별 overlay(누적 없음). 상세/오버뷰 공용.
 function auxiliarySensorItems(components){
   if(!components)return [];
   var list=[],st=components.step_time||{},cy=components.cylinder||{};
-  if(st.available){
+  if(st.available||(Array.isArray(st.step_details)&&st.step_details.length)){
     var steps=(Array.isArray(st.step_details)?st.step_details:[]).map(function(d){return {index:'step_time:'+d.step,sensor:d.label,score:d.robust_deviation,ratio:d.robust_deviation,_aux:d,_kind:'step_time',_allSteps:st.step_details,_tooltip:'실제 '+d.actual+'초 · 정상 중앙값 '+d.median+'초 · IQR '+d.q25+'~'+d.q75+' · 전체 시간 ratio '+st.ratio+' · 막대=robust deviation(진단값)'};});
-    list.push({index:'step_time',sensor:'스텝 소요시간',score:st.ratio,ratio:st.ratio,_aux:st,_kind:'step_time_group',_children:steps,_tooltip:storedComponentNotice(st)+' · 스텝시간 전체 IF 점수: '+st.ratio+' · 클릭하여 스텝별 '+steps.length+'개 펼치기'});
+    list.push({index:'step_time',sensor:'스텝 소요시간',score:normalizedComponentRatio(st),ratio:normalizedComponentRatio(st),_aux:st,_kind:'step_time_group',_children:steps,_tooltip:storedComponentNotice(st)+' · '+modelScoreTooltip(st)+' · 스텝시간 전체 IF 점수: '+st.ratio+' · 클릭하여 전체 '+steps.length+'개 스텝 소요시간 함께 보기'});
   }
-  if(cy.available){
+  if(cy.available||(Array.isArray(cy.step_sensor_details)&&cy.step_sensor_details.length)){
     var children=(Array.isArray(cy.step_sensor_details)?cy.step_sensor_details:[]).map(function(d){return {index:'cylinder:'+d.step+':'+d.sensor,sensor:d.label,score:componentRatio(d),ratio:componentRatio(d),_aux:d,_kind:'cylinder',_tooltip:scoreText(componentRatio(d))+" · "+JSON.stringify(d.ratio_states||d.ratios)};});
-    list.push({index:'cylinder',sensor:'실린더',score:componentRatio(cy),ratio:componentRatio(cy),_aux:cy,_kind:'cylinder_group',_children:children,_tooltip:storedComponentNotice(cy)+' · '+(cy.scaling_applied?'실린더 정규화 점수: ':'실린더 전체 점수: ')+(cy.ratio_infinite?scoreText(Infinity):cy.ratio)+(Number.isFinite(cy.raw_ratio)?' · 기존 threshold ratio: '+cy.raw_ratio:'')+' · 클릭하여 스텝별 C1·C2·C_DIFF '+children.length+'개 펼치기'});
+    list.push({index:'cylinder',sensor:'실린더',score:normalizedComponentRatio(cy),ratio:normalizedComponentRatio(cy),_aux:cy,_kind:'cylinder_group',_children:children,_tooltip:storedComponentNotice(cy)+' · '+modelScoreTooltip(cy)+' · '+(cy.scaling_applied?'실린더 정규화 점수: ':'실린더 전체 점수: ')+(cy.ratio_infinite?scoreText(Infinity):cy.ratio)+(Number.isFinite(cy.raw_ratio)?' · 기존 threshold ratio: '+cy.raw_ratio:'')+' · 센서별 전체 스텝 그래프 보기'});
   }
   return list;
+}
+function renderDetailAuxiliary(host,components,error){
+  host.innerHTML='';var items=auxiliarySensorItems(components),names={step_time:'스텝 소요시간',cylinder:'실린더'};
+  ['step_time','cylinder'].forEach(function(kind){
+    var component=(components||{})[kind]||{},item=items.find(function(v){return v.index===kind;}),section=document.createElement('section');section.className='detail-auxiliary-model';section.dataset.model=kind;section.style.cssText='margin:12px 0;border:1px solid var(--line);border-radius:8px;padding:12px';
+    var heading=document.createElement('h3');heading.style.cssText='font-size:14px;margin-bottom:6px';heading.textContent=names[kind];section.appendChild(heading);
+    var note=document.createElement('div');note.className='muted detail-auxiliary-status';note.style.cssText='font-size:12px;margin-bottom:8px';note.textContent=modelScoreTooltip(component)+(storedComponentNotice(component)?' · '+storedComponentNotice(component):'')+(error?' · '+error:'');section.appendChild(note);
+    var chart=document.createElement('div');chart.className='detail-auxiliary-chart';section.appendChild(chart);host.appendChild(section);
+    var details=kind==='step_time'?component.step_details:component.step_sensor_details;
+    if(!item||!Array.isArray(details)||!details.length){chart.textContent=component.reason||error||'저장된 상세 자료가 없습니다. 모델과 원본 로그를 확인한 후 해당 웨이퍼를 다시 검사하세요.';return;}
+    if(!component.available)note.textContent+=' · 저장된 상세 자료 기준';
+    if(kind==='step_time')renderSensorBars(chart,'',[item],{appScore:true});
+    else renderAuxiliaryDetail(chart,item);
+  });
 }
 function renderRankedAuxiliary(host,children){
   function value(it){var v=it.ratio!=null?Number(it.ratio):(it.score!=null?Number(it.score):NaN);return v===Infinity||isFinite(v)?v:-Infinity;}
@@ -6886,26 +6960,73 @@ function renderRankedAuxiliary(host,children){
   var rendered=false;
   more.ontoggle=function(){summary.textContent='나머지 '+(ranked.length-5)+'개 '+(more.open?'접기':'더 보기');if(more.open&&!rendered){renderSensorBars(rest,'',ranked.slice(5),{appScore:true});rendered=true;}};
 }
+var STEP_TIME_OVERVIEW_PLOTS=[],STEP_TIME_OVERVIEW_RESIZE=null;
+function pruneStepTimePlots(){STEP_TIME_OVERVIEW_PLOTS=STEP_TIME_OVERVIEW_PLOTS.filter(function(plot){if(plot.isConnected)return true;if(STEP_TIME_OVERVIEW_RESIZE)STEP_TIME_OVERVIEW_RESIZE.unobserve(plot);return false;});}
+function renderStepTimeOverview(host,steps){
+  steps=(Array.isArray(steps)?steps:[]).slice().sort(function(a,b){var x=Number(a.step),y=Number(b.step);return isFinite(x)&&isFinite(y)?x-y:String(a.step).localeCompare(String(b.step));});
+  host.innerHTML='<div class="step-time-overview" style="border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0;max-width:100%;box-sizing:border-box"><b>전체 스텝 소요시간</b><div class="muted" style="font-size:12px;margin:6px 0">실제 시간: 정상 중앙값보다 길면 빨강 · 짧으면 초록 · 같거나 기준 없음은 파랑 · 주황 막대: 정상 중앙값 · 회색: 정상 IQR · 이상 스텝은 이름·점수 강조</div><div class="step-time-overview-chart" style="min-width:0;width:100%;overflow-x:hidden"></div></div>';
+  pruneStepTimePlots();var plot=host.querySelector('.step-time-overview-chart');if(!steps.length){plot.textContent='저장된 상세 자료 없음 · 검사 당시 요약 점수만 표시합니다.';return;}
+  function finite(v){return typeof v==='number'&&isFinite(v)&&v>=0;}
+  function fmt(v){return finite(v)?Number(v.toPrecision(5)).toString():'자료 없음';}
+  var max=0;steps.forEach(function(row){[row.actual,row.median,row.q25,row.q75].forEach(function(v){if(finite(v))max=Math.max(max,v);});});max=max>0?max*1.15:1;
+  function draw(){
+  var W=Math.max(160,plot.clientWidth||host.clientWidth||720),H=350,L=52,R=32,T=48,B=80,iw=W-L-R,ih=H-T-B,slot=iw/steps.length,barWidth=Math.min(14,slot*.28),barGap=Math.min(4,slot*.08),compact=slot<65,svg='';plot._stepTimeWidth=plot.clientWidth;
+  function x(i){return L+(i+.5)/steps.length*iw;}function y(v){return H-B-v/max*ih;}
+  for(var k=0;k<=4;k++){var v=max*k/4,yy=y(v);svg+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+yy+'" y2="'+yy+'" stroke="var(--line,#e2e8f0)"/><text x="'+(L-8)+'" y="'+(yy+4)+'" text-anchor="end" font-size="11" fill="var(--txt-dim,#64748b)">'+fmt(v)+'</text>';}
+  svg+='<text x="'+L+'" y="18" font-size="12" fill="var(--txt-dim,#64748b)">소요시간 (초)</text>';
+  steps.forEach(function(row,i){var xx=x(i);if(finite(row.q25)&&finite(row.q75)&&row.q75>=row.q25)svg+='<rect class="step-time-iqr" x="'+(xx-barWidth-barGap/2)+'" y="'+y(row.q75)+'" width="'+(2*barWidth+barGap)+'" height="'+Math.max(1,(row.q75-row.q25)/max*ih)+'" fill="#cbd5e1" fill-opacity=".65"><title>'+esc('스텝 '+row.step+' · 정상 IQR '+fmt(row.q25)+'~'+fmt(row.q75)+'초')+'</title></rect>';});
+  steps.forEach(function(row,i){var xx=x(i),score=finite(row.robust_deviation)?row.robust_deviation:finite(row.ratio)?row.ratio:null,bad=score!==null&&score>=1,direction=finite(row.actual)&&finite(row.median)?(row.actual>row.median?'longer':row.actual<row.median?'shorter':'equal'):'unknown',color=direction==='longer'?'#dc2626':direction==='shorter'?'#16a34a':'#2563eb';
+    svg+='<text class="step-time-step-label" x="'+xx+'" y="'+(H-B+22)+'" text-anchor="'+(compact?'end':'middle')+'"'+(compact?' transform="rotate(-55 '+xx+' '+(H-B+22)+')"':'')+' fill="'+(bad?'#dc2626':'var(--txt-dim,#64748b)')+'" font-weight="'+(bad?'700':'400')+'" font-size="'+(compact?10:12)+'">'+esc('스텝 '+row.step)+'</text>';
+    if(finite(row.median))svg+='<rect class="step-time-median" x="'+(xx+barGap/2)+'" y="'+y(row.median)+'" width="'+barWidth+'" height="'+Math.max(1,row.median/max*ih)+'" fill="#ea580c"><title>'+esc('ProcessStep '+row.step+' 정상 중앙값 '+fmt(row.median)+'초')+'</title></rect>';
+    if(!finite(row.actual)){svg+='<text x="'+xx+'" y="'+(H-B-8)+'" text-anchor="middle" font-size="10" fill="var(--txt-dim,#64748b)">시간 자료 없음</text>';return;}
+    svg+='<rect class="step-time-point step-time-actual-bar'+(bad?' step-time-anomaly':'')+'" data-step="'+esc(row.step)+'" data-score="'+(score===null?'':score)+'" data-comparison="'+direction+'" x="'+(xx-barWidth-barGap/2)+'" y="'+y(row.actual)+'" width="'+barWidth+'" height="'+Math.max(1,row.actual/max*ih)+'" fill="'+color+'" stroke="'+(bad?(direction==='shorter'?'#166534':direction==='longer'?'#991b1b':'#1e40af'):'none')+'" stroke-width="1"><title>'+esc('스텝 '+row.step+' · 실제 '+fmt(row.actual)+'초 · 정상 중앙값 '+fmt(row.median)+'초 · IQR '+fmt(row.q25)+'~'+fmt(row.q75)+'초 · 스텝 이상점수 '+fmt(score))+'</title></rect>';
+    if(bad)svg+='<text class="step-time-score-label" data-step="'+esc(row.step)+'" x="'+xx+'" y="'+(y(row.actual)-9)+'"'+(compact?' transform="rotate(-55 '+xx+' '+(y(row.actual)-9)+')"':'')+' fill="#dc2626" font-weight="700" font-size="'+(compact?10:12)+'" aria-label="'+esc('스텝 '+row.step+' 이상점수 '+fmt(score))+'">'+fmt(score)+'</text>';
+  });
+  plot.innerHTML='<svg class="step-time-overview-svg" role="img" aria-label="전체 스텝 실제 소요시간과 정상 범위 비교" viewBox="0 0 '+W+' '+H+'" style="display:block;width:100%;max-width:100%;height:auto">'+svg+'</svg>';
+  }
+  draw();
+  if(typeof ResizeObserver!=='undefined'){
+    if(!STEP_TIME_OVERVIEW_RESIZE)STEP_TIME_OVERVIEW_RESIZE=new ResizeObserver(function(entries){pruneStepTimePlots();entries.forEach(function(entry){var target=entry.target;if(target.isConnected&&target.clientWidth!==target._stepTimeWidth)target._stepTimeDraw();});});
+    plot._stepTimeDraw=draw;STEP_TIME_OVERVIEW_PLOTS.push(plot);STEP_TIME_OVERVIEW_RESIZE.observe(plot);
+  }
+}
+function renderCylinderChannels(host,rows,featureNames){
+  var names=Array.isArray(featureNames)&&featureNames.length?featureNames:Array.from(new Set(rows.map(function(row){return row.sensor;}).filter(Boolean)));
+  var items=names.map(function(name){var steps=rows.filter(function(row){return row.sensor===name;}),score=null;steps.forEach(function(row){var v=componentRatio(row);if(v===Infinity||typeof v==='number'&&isFinite(v)&&v>=0)score=score===null?v:Math.max(score,v);});return {index:'cylinder_feature:'+name,sensor:name,score:score,ratio:score,_aux:{},_kind:'cylinder_channel',_channel:name,_channelSteps:steps,_tooltip:name+' · 전체 '+steps.length+'개 스텝 · 최대 셀 이상점수 '+(score===Infinity?'∞':score===null?'자료 없음':score)+' · 저장된 실제 / Golden 파형'};});
+  renderSensorBars(host,'',items,{appScore:true});
+}
+function renderCylinderOverview(host,channel,steps){
+  steps=(steps||[]).slice().sort(function(a,b){var x=Number(a.step),y=Number(b.step);return isFinite(x)&&isFinite(y)?x-y:String(a.step).localeCompare(String(b.step));});
+  host.innerHTML='<div class="cylinder-overview" style="min-width:0;max-width:100%"><b>'+esc(channel)+' · 전체 공정 파형</b><div class="muted" style="font-size:12px;margin:8px 0">파랑: 실제 · 주황: Golden · 점선: 스텝 경계 · 빨간 음영: 이상 스텝</div><div class="cylinder-overview-chart" style="width:100%;min-width:0;overflow-x:hidden"></div></div>';
+  var plot=host.querySelector('.cylinder-overview-chart');if(!steps.length){plot.textContent='저장된 상세 자료 없음 · 검사 당시 요약 점수만 표시합니다.';return;}
+  function valid(v){return typeof v==='number'&&isFinite(v);}function fmt(v){return v===Infinity?'∞':valid(v)?Number(v.toPrecision(5)).toString():'자료 없음';}
+  var lo=Infinity,hi=-Infinity,total=0,segments=steps.map(function(row){var count=Math.max(1,Array.isArray(row.raw)?row.raw.length:0,Array.isArray(row.golden)?row.golden.length:0),segment={row:row,start:total,count:count};total+=count;['raw','golden'].forEach(function(k){(Array.isArray(row[k])?row[k]:[]).forEach(function(v){if(valid(v)){lo=Math.min(lo,v);hi=Math.max(hi,v);}});});return segment;});
+  var hasValues=isFinite(lo),pad=hasValues?Math.max((hi-lo)*.08,Math.abs(hi)*.03,1e-6):1;if(!hasValues){lo=0;hi=1;}else{lo-=pad;hi+=pad;}
+  var W=1100,H=340,L=65,R=25,T=14,B=48,iw=W-L-R,ih=H-T-B,svg='';
+  function x(sample){return L+sample/total*iw;}function y(v){return H-B-(v-lo)/(hi-lo)*ih;}
+  if(hasValues)for(var k=0;k<=4;k++){var v=lo+(hi-lo)*k/4,yy=y(v);svg+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+yy+'" y2="'+yy+'" stroke="var(--line,#e2e8f0)"/><text x="'+(L-7)+'" y="'+(yy+4)+'" font-size="11" fill="var(--txt-dim,#64748b)" text-anchor="end">'+fmt(v)+'</text>';}
+  segments.forEach(function(segment,i){var row=segment.row,left=x(segment.start),width=segment.count/total*iw,center=left+width/2,score=componentRatio(row),bad=(score===Infinity||valid(score))&&score>=1;
+    svg+='<g class="cylinder-step'+(bad?' cylinder-step-anomaly':'')+'" data-step="'+esc(row.step)+'" data-score="'+esc(fmt(score))+'"><rect x="'+left+'" y="'+T+'" width="'+width+'" height="'+ih+'" fill="'+(bad?'#fee2e2':'transparent')+'" fill-opacity=".5"/><text class="cylinder-step-label" x="'+center+'" y="'+(T+11)+'" text-anchor="middle" font-size="10.5" fill="#7b8aa0" font-weight="700">'+esc(row.step)+'</text>';
+    if(i)svg+='<line class="cylinder-step-boundary" data-step="'+esc(row.step)+'" x1="'+left+'" x2="'+left+'" y1="'+T+'" y2="'+(H-B)+'" stroke="#7b8aa0" stroke-width="1.6" stroke-dasharray="4 3" opacity="0.9"/>';
+    ['raw','golden'].forEach(function(k){if(!(Array.isArray(row[k])&&row[k].some(valid)))svg+='<text x="'+center+'" y="'+(k==='raw'?150:170)+'" text-anchor="middle" font-size="11" fill="var(--txt-dim,#64748b)">'+(k==='raw'?'실제':'Golden')+' 파형 없음</text>';});
+    svg+='<title>'+esc(channel+' · 스텝 '+row.step+' · 이상점수 '+fmt(score))+'</title></g>';
+  });
+  ['raw','golden'].forEach(function(k){var points=[];function flush(){if(points.length>1)svg+='<polyline class="cylinder-'+k+'" fill="none" stroke="'+(k==='raw'?'#2563eb':'#ea580c')+'" stroke-width="1.8" points="'+points.join(' ')+'"/>';else if(points.length){var xy=points[0].split(',');svg+='<circle class="cylinder-'+k+'" cx="'+xy[0]+'" cy="'+xy[1]+'" r="3" fill="'+(k==='raw'?'#2563eb':'#ea580c')+'"/>';}points=[];}
+    segments.forEach(function(segment){var values=Array.isArray(segment.row[k])?segment.row[k]:[];if(!values.length){flush();return;}values.forEach(function(v,j){if(!valid(v)){flush();return;}var sample=segment.start+.5+(values.length>1?j/(values.length-1)*(segment.count-1):(segment.count-1)/2);points.push(x(sample)+','+y(v));});});flush();
+  });
+  plot.innerHTML='<svg class="cylinder-overview-svg" role="img" aria-label="'+esc(channel)+' 전체 공정 실제 Golden 연속 파형과 스텝 경계" viewBox="0 0 '+W+' '+H+'" style="display:block;width:100%;max-width:100%;height:auto">'+svg+'</svg>';
+}
 function renderAuxiliaryDetail(host,item){
-  if(item._kind==='step_time_group'){
-    host.innerHTML='<div class="step-time-details" style="border:1px solid var(--line);border-radius:8px;padding:12px"><b>스텝 소요시간 · 점수 상위 5개</b><div class="muted" style="font-size:12px;margin:6px 0">각 스텝을 누르면 스텝별 실제 소요시간과 정상 시간 범위를 비교합니다.</div><div class="step-time-items"></div></div>';
-    renderRankedAuxiliary(host.querySelector('.step-time-items'),item._children);
-    return;
-  }
+  if(item._kind==='step_time_group'){renderStepTimeOverview(host,(item._aux||{}).step_details||((item._children||[]).map(function(child){return child._aux;})));return;}
   if(item._kind==='cylinder_group'){
-    host.innerHTML='<div class="cylinder-details" style="border:1px solid var(--line);border-radius:8px;padding:12px"><b>실린더 · 점수 상위 5개</b><div class="muted" style="font-size:12px;margin:6px 0">C1: 오른쪽 · C2: 왼쪽 · C_DIFF: 차이 · 항목을 누르면 실제 / Golden 파형을 비교합니다.</div><div class="cylinder-items"></div></div>';
-    renderRankedAuxiliary(host.querySelector('.cylinder-items'),item._children);
-    return;
+    host.innerHTML='<div class="cylinder-details" style="border:1px solid var(--line);border-radius:8px;padding:12px"><div class="muted" style="font-size:12px;margin:6px 0">artifact 센서명 · 항목별 최대 셀 이상점수 · 누르면 전체 스텝 파형을 함께 표시합니다.</div><div class="cylinder-items"></div></div>';
+    renderCylinderChannels(host.querySelector('.cylinder-items'),(item._children||[]).map(function(child){return child._aux;}).filter(Boolean),(item._aux||{}).feature_names);return;
   }
+  if(item._kind==='cylinder_channel'){renderCylinderOverview(host,item._channel,item._channelSteps);return;}
   var d=item._aux;
-  if(item._kind==='step_time'){
-    var steps=item._allSteps||[d],max=Math.max.apply(null,steps.map(function(row){return Math.max(row.actual,row.q75);}))||1;
-    host.innerHTML='<b>'+esc(item.sensor)+'</b><div>스텝별 소요시간 추이 · 파랑: 실제 시간 · 주황: 정상 중앙값 · 회색: 정상 IQR</div><div class="step-time-trends">'+steps.map(function(row){return '<div class="step-time-row" data-step="'+row.step+'" style="display:flex;align-items:center;gap:8px"><span>스텝 '+row.step+'</span><svg viewBox="0 0 500 30" style="width:80%;height:30px"><rect x="'+(row.q25/max*480)+'" y="2" width="'+((row.q75-row.q25)/max*480)+'" height="26" fill="#cbd5e1"/><rect x="0" y="10" width="'+(row.actual/max*480)+'" height="10" fill="#2563eb"/><line x1="'+(row.median/max*480)+'" x2="'+(row.median/max*480)+'" y1="0" y2="30" stroke="#ea580c"/><title>실제 '+row.actual+'초 · 중앙값 '+row.median+'초 · IQR '+row.q25+'~'+row.q75+'</title></svg></div>';}).join('')+'</div>';return;
-  }
-  if(!Array.isArray(d.raw)||!d.raw.length||!Array.isArray(d.golden)||!d.golden.length){host.textContent='검사 당시 저장 점수 '+d.ratio+' · 저장된 실제/Golden 파형 없음';return;}
-  var raw=d.raw||[],golden=d.golden||[],all=raw.concat(golden),lo=Math.min.apply(null,all),hi=Math.max.apply(null,all),span=hi-lo||1;
-  function line(values){return values.map(function(v,i){return (30+i/Math.max(1,values.length-1)*700)+','+(180-(v-lo)/span*150);}).join(' ');}
-  host.innerHTML='<b>'+esc(item.sensor)+'</b><div>파랑: 실제 · 주황: 고정 golden · 음영: ProcessStep '+d.step+'</div><svg viewBox="0 0 760 220" style="width:100%;max-height:300px"><rect x="30" y="20" width="700" height="165" fill="#eef2ff"/><polyline fill="none" stroke="#2563eb" points="'+line(raw)+'"/><polyline fill="none" stroke="#ea580c" points="'+line(golden)+'"/><text x="0" y="30">'+hi.toPrecision(5)+'</text><text x="0" y="185">'+lo.toPrecision(5)+'</text><text x="30" y="210">스텝 내 정렬 시점 →</text></svg>';
+  if(item._kind==='step_time'){renderStepTimeOverview(host,item._allSteps||[d]);return;}
+  if(item._kind==='cylinder'){renderCylinderOverview(host,d.sensor||item.sensor,[d]);return;}
+
 }
 function sensorBarDisplay(list, normalWafer){
   if(!normalWafer) return list;
@@ -6938,6 +7059,7 @@ function renderSensorBars(g, base, list, opts){
     // 1.0 이상(상한 초과)=빨강, 진행도에 따라 채도 강조 · 0.8~1.0 주의 · 그 외 초록
     var col=(opts&&opts.appScore&&it.score==null)?'#94a3b8':(normalized?'#2e9e73':(sc>=1?'#e11414':(sc>=0.8?'#e08a2f':'#2e9e73')));
     var b=document.createElement('button'); b.type='button';
+    b.setAttribute('aria-expanded','false');
     b.style.cssText='display:flex;align-items:center;gap:8px;width:100%;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;cursor:pointer;text-align:left;font-size:12.5px';
     b.innerHTML='<span style="flex:0 0 135px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(it.sensor)+'">'+esc(it.sensor)+'</span>'
       +'<span style="position:relative;flex:1;height:9px;background:#eef1f5;border-radius:5px;overflow:hidden">'
@@ -6947,14 +7069,16 @@ function renderSensorBars(g, base, list, opts){
     if(opts&&opts.appScore)b.title='점수: '+(it.ratio==null?'계산 불가(학습 임계 0)':Number(it.ratio).toPrecision(5))+' · 센서 합계: '+it.selected_score+' · 임계: '+it.threshold_raw+' · '+it.verdict;
     if(it._aux)b.title=it._tooltip;
     var grouped=it._kind==='cylinder_group'||it._kind==='step_time_group';
+    if(it._kind==='cylinder_channel'){b.className='cylinder-channel-toggle';b.dataset.channel=it._channel;}
     if(grouped){
       b.className=it._kind==='cylinder_group'?'cylinder-group-toggle':'step-time-group-toggle';
       b.dataset.groupLabel=it.sensor;b.setAttribute('aria-expanded','false');
       b.querySelector('span').textContent=it.sensor+' ▸';
     }
     b.onclick=function(){
-      if(openIdx===it.index){ ov.innerHTML=''; openIdx=null; b.style.outline=''; if(grouped){b.setAttribute('aria-expanded','false');b.querySelector('span').textContent=it.sensor+' ▸';} return; }
-      grid.querySelectorAll('button').forEach(function(x){x.style.outline='';if(x.dataset.groupLabel){x.setAttribute('aria-expanded','false');x.querySelector('span').textContent=x.dataset.groupLabel+' ▸';}});
+      if(openIdx===it.index){ ov.innerHTML=''; openIdx=null; b.style.outline='';b.setAttribute('aria-expanded','false'); if(grouped){b.querySelector('span').textContent=it.sensor+' ▸';} return; }
+      grid.querySelectorAll('button').forEach(function(x){x.style.outline='';x.setAttribute('aria-expanded','false');if(x.dataset.groupLabel){x.querySelector('span').textContent=x.dataset.groupLabel+' ▸';}});
+      b.setAttribute('aria-expanded','true');
       if(grouped){b.setAttribute('aria-expanded','true');b.querySelector('span').textContent=it.sensor+' ▾';}
       b.style.outline='2px solid var(--accent)'; b.style.outlineOffset='-1px'; openIdx=it.index;
       if(it._aux){ov.innerHTML='';renderAuxiliaryDetail(ov,it);return;}

@@ -21,3 +21,11 @@ Actual Windows installation/build and pip 21.1.1 execution remain unverified.
 55 wheels total. Additional 190 PE binaries scanned with no flagged Windows 8+ static imports.
 Run WIN7_prepare.bat once after updating, then WIN7_build_only.bat. No internet needed.
 Actual Windows 7 execution remains unverified. sklearn model training version must match 1.3.2.
+
+2026-11-09 VC runtime fix:
+The Win7 spec pins app-local msvcp140.dll from the hash-checked sklearn wheel,
+vcruntime140_1.dll from the pandas wheel, and vcruntime140.dll from Python 3.8.
+It replaces matching DLLs discovered by PyInstaller, including package subfolders.
+Run WIN7_build_only.bat again and deploy the entire new ChamberInspect_WIN7 folder.
+Do not copy only the EXE into an old deployment folder. See docs/Win7_CreateFile2_복구.md.
+Static checks are not a substitute for an actual Win7 execution test.

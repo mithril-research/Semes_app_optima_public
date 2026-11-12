@@ -87,14 +87,19 @@ class RuntimeTests(unittest.TestCase):
             html.write_text("old UI")
             code = app / "server.py"
             code.write_text("old code")
+            script = app / "static" / "full_analysis.js"
+            script.write_text("old analysis UI")
             with patch.object(UI, "__file__", str(app / "ui_runtime.py")), patch.object(UI.sys, "frozen", False, create=True):
                 first = UI._fingerprint()
                 html.write_text("new UI")
                 second = UI._fingerprint()
                 code.write_text("new code")
                 third = UI._fingerprint()
+                script.write_text("new analysis UI")
+                fourth = UI._fingerprint()
             self.assertNotEqual(first["build_id"], second["build_id"])
             self.assertNotEqual(second["build_id"], third["build_id"])
+            self.assertNotEqual(third["build_id"], fourth["build_id"])
             self.assertEqual(first["install_id"], third["install_id"])
         self.assertEqual(UI.IDENTITY, snapshot)  # running process keeps its startup identity
 
@@ -173,7 +178,7 @@ class CacheTests(unittest.TestCase):
         return messages
 
     def test_html_and_api_responses_are_not_stored(self):
-        for path in ("/", "/static/index.html", "/api/ping-app", "/api/status"):
+        for path in ("/", "/static/index.html", "/static/full_analysis.js", "/api/ping-app", "/api/status"):
             for status in (200, 304, 404):
                 with self.subTest(path=path, status=status):
                     result = self.response(path, status)

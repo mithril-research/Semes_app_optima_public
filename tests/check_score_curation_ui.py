@@ -13,6 +13,8 @@ js+=s[s.index('async function fetchTrendBatch('):s.index('// Match the existing 
 js+=s[s.index('function scSensorGroup('):s.index('function scSensorColors(')]
 js+=s[s.index('function customStepRange('):s.index('function scMountSteps(')]
 js+=s[s.index('var TREND_ROUTE_ORDER='):s.index('function syncTrendScroll(')]
+js += s[s.index('var CHAMBER_COLORS='):s.index('function color(d)')]
+js += s[s.index('function sensorChamberDash('):s.index('function peakMovingAverageStroke(')]
 import re
 js+='\nvar buttonCss='+json.dumps(''.join(re.findall(r'\.(?:btn|opt-process-plot|curation-supply-load\[hidden\])\{[^}]*\}',s)))+';'
 setup=r'''
@@ -23,7 +25,7 @@ function dispFirstOn(){return includeFirst;}
 var opened=[];function openWaferInDetail(wid,date,overview){opened.push({wid:decodeURIComponent(wid),date:date,overview:overview});}
 var checks=0;function ok(v,m){if(!v)throw Error(m);checks++;}
 function pause(){return new Promise(r=>setTimeout(r,60));}
-async function primeReference(el,selected){el._referenceSelection={referencePeriod:{from:selected[0].ts,to:selected[selected.length-1].ts,points:selected}};el.dispatchEvent(new CustomEvent('scatter-reference-change'));el.querySelector('.curation-reference-apply').click();await pause();}
+async function primeReference(el,selected){el._referenceSelection={referencePeriod:{from:selected[0].ts,to:selected[selected.length-1].ts,points:selected}};el.dispatchEvent(new CustomEvent('scatter-reference-change'));var load=el.querySelector('.curation-supply-load');if(!load.disabled)load.click();await pause();}
 var points=[];[.2,.4,1,3,.5,2,.3].forEach(function(value,l){for(var i=0;i<6;i++)points.push({tool:'WUK',chamber:'dsv1',recipe:'29a',lot:'L'+l,wafer_id:'WUK_L'+l+'_'+i,ts:new Date(Date.UTC(2026,0,1,0,l*10+i)).toISOString(),ratio:value,lot_first:i===0});});
 var nativeFetch=window.fetch,batches=[],wrongModel=false;
 window.fetch=async function(url,opts){if(url!=='/api/scatter/step-times')return nativeFetch(url,opts);var req=JSON.parse(opts.body);batches.push(req.wafers);return {ok:true,json:async()=>({model_id:wrongModel?'wrong':req.model_id,wafers:req.wafers.map(function(p){var l=Number(p.wid.split('_')[1].slice(1)),v=l===3?80:l>3?200:20;return {date:p.date,wid:p.wid,cylinder_difference:null,valve_phases:{version:2,status:'ok',steps:{supply:[1],process:[2],wait:[1],discharge:[2]}},process_steps:[1,2],step_timing:{steps:{1:{seconds:5},2:{seconds:l===3?10:20}}},sensor_metrics:{mean:{t2:{1:20,2:v},p2:{1:280,2:300-v}}}};})})};};
@@ -75,7 +77,7 @@ function mount(data){box.innerHTML='';box._data=data;mountScoreCuration(box,data
  axisClick(285);axisClick(325);box.querySelector('.scatter-range-analyze').click();await pause();ok(box.querySelector('.scatter-drag-result').textContent.includes('합친 6매'),'overlapping ranges do not duplicate wafers');axisClick(435);axisClick(375);box.querySelector('.scatter-range-analyze').click();await pause();ok(!box.querySelector('.drag-analysis-group'),'multiple ranges have one combined result without range selector');ok(box.querySelector('.scatter-drag-result').textContent.includes('3개 구간을 합친'),'multiple and reverse ranges use combined baseline');
 
  ok(filtered[0].displayRows.length===6,'first retained as display-only point');
- var lotTestPoints=Array.from({length:22},(_,i)=>({wafer_id:'first-test-'+i,ts:new Date(Date.UTC(2026,0,1,0,i)).toISOString(),lot_first:i===0}));
+ var lotTestPoints=Array.from({length:22},(_,i)=>({tool:'EQ',chamber:'dsv1',recipe:'R',wafer_id:'first-test-'+i,ts:new Date(Date.UTC(2026,0,1,0,i)).toISOString(),lot_first:i===0}));
  var lotTestRows=lotTestPoints.map((p,i)=>({valve_phases:{version:2,status:'ok',steps:{process:[1]}},sensor_metrics:{mean:{test:{1:i===0?10000:i===21?100:0}}}}));
  includeFirst=false;var lotSource={},withoutFirst=cachedCurationAnalysis(lotSource,lotTestPoints,lotTestRows);
  ok(withoutFirst.rows.length===22&&withoutFirst.analysisCount===21,'display population separate from calculation');
@@ -95,7 +97,19 @@ function mount(data){box.innerHTML='';box._data=data;mountScoreCuration(box,data
  var cylinder=sample.map(r=>curationCylinderRow(Object.assign({},r,{cylinder_difference:{step_stats:{1:{mean:2,min:-1,max:5},2:{mean:3,min:0,max:6}}}})));var forced=detectSelectedAutoPhase(cylinder,points.slice(0,21));ok(!forced.sensors.some(s=>s.sensor===CURATION_CYLINDER),'NG alone does not force cylinder difference');ok(JSON.stringify(forced.sensors)===JSON.stringify(detectSelectedAutoPhase(cylinder,points.slice(0,21).map(p=>Object.assign({},p,{ratio:.5}))).sensors),'NG verdict does not change automatic rankings');ok(curationSupplyValues(cylinder[0],CURATION_CYLINDER,'','process').temperatureMin===-1,'raw difference extrema');ok(!detectSelectedAutoPhase(cylinder,points.slice(0,21).map(p=>Object.assign({},p,{ratio:.5}))).sensors.some(s=>s.priority),'normal wafers not forced');
  var componentHost=document.createElement('div');document.body.appendChild(componentHost);var componentAxes={};
  var componentRows=cylinder.map(r=>curationCylinderRow(Object.assign({},r,{sensor_metrics:{mean:{d_001_PV:{1:10},d_004_PV:{1:8}},min:{d_001_PV:{1:5},d_004_PV:{1:4}}},peaks:{d_001_PV:{1:15},d_004_PV:{1:12}}})));
- var syncRoot=document.createElement('div');syncRoot.className='curation-summary';document.body.appendChild(syncRoot);var scrolls=[1000,1800].map(function(width){var host=document.createElement('div'),sc=document.createElement('div');sc.style.cssText='width:200px;overflow-x:auto';sc.innerHTML='<div style="width:'+width+'px;height:10px"></div>';host.appendChild(sc);syncRoot.appendChild(host);syncCurationScroll(host,sc);return sc;});scrolls[0].scrollLeft=400;scrolls[0].dispatchEvent(new Event('scroll'));ok(Math.abs(scrolls[1].scrollLeft-800)<2,'scroll sync across different widths');await pause();ok(Math.abs(scrolls[0].scrollLeft-400)<2,'scroll sync no feedback drift');scrolls[1].scrollLeft=1600;scrolls[1].dispatchEvent(new Event('scroll'));ok(Math.abs(scrolls[0].scrollLeft-800)<2,'reverse scroll sync');syncRoot.remove();
+ var syncRoot=document.createElement('div');syncRoot.className='curation-summary';document.body.appendChild(syncRoot);var scrolls=[1000,1800].map(function(width){var host=document.createElement('div'),sc=document.createElement('div');sc.style.cssText='width:200px;overflow-x:auto';sc.innerHTML='<div style="width:'+width+'px;height:10px"></div>';host.appendChild(sc);syncRoot.appendChild(host);syncCurationScroll(host,sc);return sc;});scrolls[0].scrollLeft=400;scrolls[0].dispatchEvent(new Event('scroll'));ok(Math.abs(scrolls[1].scrollLeft-800)<2,'scroll sync across different widths');await pause();ok(Math.abs(scrolls[0].scrollLeft-400)<2,'scroll sync no feedback drift');scrolls[1].scrollLeft=1600;scrolls[1].dispatchEvent(new Event('scroll'));ok(Math.abs(scrolls[0].scrollLeft-800)<2,'reverse scroll sync');
+ var referenceScrolls=[1200,2200].map(function(width){var host=document.createElement('div'),sc=document.createElement('div');sc.style.cssText='width:200px;overflow-x:auto';sc.innerHTML='<div style="width:'+width+'px;height:10px"></div>';host.appendChild(sc);syncRoot.appendChild(host);syncCurationScroll(host,sc,'reference');return sc;});
+ ok(referenceScrolls.every(sc=>sc.scrollLeft===0),'comparison group starts independently of analysis scroll');
+ referenceScrolls[0].scrollLeft=500;referenceScrolls[0].dispatchEvent(new Event('scroll'));await pause();
+ ok(Math.abs(referenceScrolls[1].scrollLeft-1000)<2,'comparison graphs synchronize only within their group');
+ ok(Math.abs(scrolls[0].scrollLeft-800)<2&&Math.abs(scrolls[1].scrollLeft-1600)<2,'comparison scrolling leaves analysis graphs unchanged');
+ scrolls[0].scrollLeft=200;scrolls[0].dispatchEvent(new Event('scroll'));await pause();
+ ok(Math.abs(scrolls[1].scrollLeft-400)<2,'analysis graphs remain synchronized');
+ ok(Math.abs(referenceScrolls[0].scrollLeft-500)<2&&Math.abs(referenceScrolls[1].scrollLeft-1000)<2,'analysis scrolling leaves comparison graphs unchanged');
+ referenceScrolls[1].scrollLeft=1500;referenceScrolls[1].dispatchEvent(new Event('scroll'));await pause();
+ ok(Math.abs(referenceScrolls[0].scrollLeft-750)<2&&Math.abs(scrolls[0].scrollLeft-200)<2,'reverse comparison scroll also stays within comparison group');
+ var restored=document.createElement('div');restored.style.cssText='width:200px;overflow-x:auto';restored.innerHTML='<div style="width:1200px;height:10px"></div>';syncRoot.appendChild(restored);syncCurationScroll(syncRoot,restored,'reference');
+ ok(Math.abs(restored.scrollLeft-750)<2,'new comparison graph restores only comparison position');syncRoot.remove();
  var componentContext={points:points.slice(0,21).map((p,i)=>Object.assign({},p,{lot_first:i===0||i===20})),normal:[],selectedMean:true,outlierIndices:[0],ngIndices:[0]};
  includeFirst=false;
  renderCurationCylinderComponents(componentHost,componentContext,componentRows,'process',false,n=>componentAxes[n]||(componentAxes[n]={}));
@@ -106,7 +120,7 @@ function mount(data){box.innerHTML='';box._data=data;mountScoreCuration(box,data
  ok(leftPoint.querySelector('title').textContent.includes('평균 10'),'left raw mean is not cylinder difference');
  ok(componentHost.querySelector('[data-sensor="d_001_PV"][data-metric="min"] title').textContent.includes('최소 5'),'left raw minimum');
  ok(componentHost.querySelector('[data-sensor="d_004_PV"][data-metric="max"] title').textContent.includes('최대 12'),'right raw maximum');
- ok(new Set(Array.from(componentHost.querySelectorAll('.curation-supply-sensor')).map(e=>e.getAttribute('fill'))).size===7,'seven fixed series colors');
+ ok(Array.from(componentHost.querySelectorAll('.curation-supply-sensor')).every(e=>e.getAttribute('fill')===chamberColor(e.dataset.chamber)),'all sensor series use shared chamber colors instead of seven series colors');
  ok(componentHost.querySelectorAll('.curation-supply-sensor:not(.curation-cylinder-sensor)[data-metric="min"],.curation-supply-sensor:not(.curation-cylinder-sensor)[data-metric="max"]').length===0,'difference extrema absent');
  ok(componentHost.querySelectorAll('.curation-outlier-highlight').length===1,'difference anomaly retained in combined graph');
  leftPoint.dispatchEvent(new MouseEvent('click',{bubbles:true}));ok(opened[opened.length-1].wid===points[0].wafer_id,'component opens corresponding wafer');
@@ -155,14 +169,14 @@ function mount(data){box.innerHTML='';box._data=data;mountScoreCuration(box,data
    return previousFetch(url,opts);
  };
 
- var apply=rangeB.querySelector('.curation-reference-apply'),pickRequests=0,referenceClears=0;
+ var apply=rangeB.querySelector('.curation-supply-load'),pickRequests=0,referenceClears=0;ok(!rangeB.querySelector('.curation-reference-apply,.curation-reference-clear'),'manual show and hide comparison buttons removed');
  rangeB.addEventListener('scatter-reference-pick',()=>pickRequests++);
  rangeB.addEventListener('scatter-reference-clear',()=>{referenceClears++;rangeB._referenceSelection.referencePeriod=null;});
  rangeB.querySelector('.curation-reference-pick').click();ok(pickRequests===1,'comparison button requests period selection on scatter');
  ok(!rangeB.querySelector('.curation-reference-from')&&!rangeB.querySelector('.curation-reference-to'),'manual date fields replaced by scatter selection');
- rangeB._referenceSelection=null;rangeB.dispatchEvent(new CustomEvent('scatter-reference-change'));apply.click();await pause();ok(referenceBatches===0&&rangeB.querySelector('.curation-reference-status').textContent.includes('먼저 클릭'),'missing click-selected period rejected before fetch');
+ rangeB._referenceSelection=null;rangeB.dispatchEvent(new CustomEvent('scatter-reference-change'));await pause();ok(referenceBatches===0&&rangeB.querySelector('.curation-reference-status').textContent.includes('선택 분석구간'),'missing reference uses selected mean without fetching reference');
  rangeB._referenceSelection={referencePeriod:{from:referencePoints[0].ts,to:referencePoints[5].ts,points:referencePoints.concat([Object.assign({},referencePoints[0],{wafer_id:'foreign',chamber:'dsv2'})])}};
- rangeB.dispatchEvent(new CustomEvent('scatter-reference-change'));apply.click();await pause();
+ rangeB.dispatchEvent(new CustomEvent('scatter-reference-change'));await pause();
  var refSensor=rangeB.querySelector('.curation-auto-sensor[data-sensor="extra0"]');
  ok(referenceBatches===1,'click-selected reference wafers load step measurements');
  var refPane=refSensor.querySelector('.curation-reference-panel'),selectedSvg=refSensor.querySelector('.curation-supply-svg');ok(refPane&&refPane.getBoundingClientRect().right<=selectedSvg.parentElement.getBoundingClientRect().left,'reference graph sits immediately left of selected graph');ok(refPane.querySelectorAll('.curation-reference-point').length===6,'reference graph shows measured baseline wafer points');ok(refPane.querySelectorAll('.curation-reference-duration').length===6,'reference graph shows measured durations');ok(refSensor.querySelector('summary').textContent.includes('비교구간 평균'),'ranking labels comparison baseline');var paneLeft=refPane.getBoundingClientRect().left;selectedSvg.parentElement.scrollLeft=100;selectedSvg.parentElement.dispatchEvent(new Event('scroll'));await pause();ok(refPane.getBoundingClientRect().left===paneLeft,'reference graph remains at left while selection scrolls');refPane.querySelector('.curation-reference-point').dispatchEvent(new MouseEvent('click',{bubbles:true}));ok(opened[opened.length-1].wid==='WUK_REF_0','reference point opens corresponding wafer detail');
@@ -177,14 +191,12 @@ function mount(data){box.innerHTML='';box._data=data;mountScoreCuration(box,data
  ok(refSensor.querySelector('.curation-reference-mean[data-field="temperature"]').dataset.mean==='30','reference mean obeys first wafer exclusion');
  includeFirst=true;apply.click();await pause();
  ok(rangeB.querySelector('.curation-auto-sensor[data-sensor="extra0"] summary').textContent===rankBefore,'reference criteria and first-wafer toggle produce repeatable ranking');
- rangeB._referenceSelection.referencePeriod={from:referencePoints[1].ts,to:referencePoints[5].ts,points:referencePoints.slice(1)};rangeB.dispatchEvent(new CustomEvent('scatter-reference-change'));ok(!rangeB.querySelector('.curation-reference-mean'),'selecting a different period clears old reference mean');apply.click();await pause();
+ rangeB._referenceSelection.referencePeriod={from:referencePoints[1].ts,to:referencePoints[5].ts,points:referencePoints.slice(1)};rangeB.dispatchEvent(new CustomEvent('scatter-reference-change'));await pause();ok(rangeB.querySelector('.curation-reference-mean').dataset.mean==='30','selecting a different period automatically replaces comparison mean');
  var retainedPeriod=rangeB._referenceSelection.referencePeriod,batchesBeforeRedisplay=referenceBatches;
- rangeB.querySelector('.curation-reference-clear').click();ok(!rangeB.querySelector('.curation-reference-mean')&&!rangeB.querySelector('.curation-reference-table'),'reference clear removes extra averages');
- ok(referenceClears===0&&rangeB._referenceSelection.referencePeriod===retainedPeriod,'comparison hide preserves scatter-selected period');
- ok(rangeB.querySelector('.curation-reference-period').textContent.includes('2025-12-01'),'selected period remains shown after comparison hide');
  apply.click();await pause();
- ok(rangeB.querySelector('.curation-auto-sensor[data-sensor="extra0"] .curation-reference-mean').dataset.mean==='30','show average immediately restores comparison from retained period');
- ok(referenceBatches===batchesBeforeRedisplay,'redisplay reuses cached measurements');
+ ok(rangeB.querySelector('.curation-auto-sensor[data-sensor="extra0"] .curation-reference-mean').dataset.mean==='30','rerunning analysis always includes current comparison');
+ ok(referenceBatches===batchesBeforeRedisplay,'automatic comparison reuses cached measurements');
+ ok(referenceClears===0&&rangeB._referenceSelection.referencePeriod===retainedPeriod,'analysis retains scatter-selected comparison period');
  window.fetch=previousFetch;
  rangeA.remove();rangeB.remove();changed.remove();
  var merged=curationRangeGroups(points,points.map((p,i)=>({x:i})),[[0,9],[10,20],[5,14]]);
@@ -200,6 +212,63 @@ function mount(data){box.innerHTML='';box._data=data;mountScoreCuration(box,data
  var cacheSource={},cachePoints=points.slice(0,21),firstAnalysis=cachedCurationAnalysis(cacheSource,cachePoints,sample);ok(cachedCurationAnalysis(cacheSource,cachePoints,sample)===firstAnalysis,'analysis cache hit');var replaced=sample.slice();replaced[0]=Object.assign({},sample[0]);ok(cachedCurationAnalysis(cacheSource,cachePoints,replaced)!==firstAnalysis,'new row invalidates analysis');ok(cachedCurationAnalysis(cacheSource,cachePoints.slice(1),sample.slice(1))!==firstAnalysis,'different range separate cache');
  var largeHost=document.createElement('div');largeHost.style.width='850px';document.body.appendChild(largeHost);var largePoints=Array.from({length:5000},(_,i)=>({ts:new Date(Date.UTC(2026,0,1,0,i)).toISOString(),wafer_id:'large'+i})),largeValues=largePoints.map((p,i)=>({seconds:10,temperature:i,pressure:null,temperatureMin:i-1,temperatureMax:i+1,steps:[1]}));renderCurationSupplyGraph(largeHost,{points:largePoints,normal:[],selectedMean:true,outlierIndices:[4999]},largeValues,'T_900','',false,{xScale:'10m'});ok(largeHost.querySelectorAll('.curation-supply-sensor').length<200,'large plot creates only viewport marks');var largeScroll=largeHost.querySelector('.curation-scroll');largeScroll.scrollLeft=largeScroll.scrollWidth;largeScroll.dispatchEvent(new Event('scroll'));await pause();ok(largeHost.querySelector('[data-wafer-index="4999"]'),'last wafer drawn after scrolling');ok(largeHost.querySelector('.curation-outlier-highlight'),'offscreen outlier rendered when visible');largeHost.querySelector('[data-wafer-index="4999"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));ok(opened[opened.length-1].wid==='large4999','virtualized wafer links use original index');ok(largeHost.querySelector('table').textContent.includes('2499.5'),'statistics use all 5000 wafers');largeHost.remove();
  var sameSensor=[{phase:'supply',sensor:'shared',strength:4},{phase:'process',sensor:'shared',strength:5},{phase:'process',sensor:'next',strength:3}];var scoped=curationPhaseTopSensors(sameSensor,[curationSensorExclusionKey('process','shared')]);ok(scoped.some(x=>x.phase==='supply'&&x.sensor==='shared'),'ignore does not remove same sensor in another phase');ok(!scoped.some(x=>x.phase==='process'&&x.sensor==='shared')&&scoped.some(x=>x.sensor==='next'),'only selected process exclusion applied');
+
+
+ // The visible analysis action alone must load and display both selected and reference periods.
+ var automaticHost=document.createElement('div');document.body.appendChild(automaticHost);automaticHost._modelChart=true;automaticHost._scoreMode='integrated';automaticHost._data=phaseData;
+ automaticHost.innerHTML='<div class="sc-scroll"><svg width="800" height="200" viewBox="0 0 800 200"></svg></div>';
+ var automaticPoints=points.slice(0,21);mountScatterDrag(automaticHost,phaseData,automaticPoints,automaticPoints.map((p,i)=>({x:100+i*10,y:100})));
+ var automaticSvg=automaticHost.querySelector('.sc-scroll svg'),automaticHit=automaticSvg.lastElementChild;
+ function automaticClick(x){var p=automaticSvg.createSVGPoint();p.x=x;p.y=180;p=p.matrixTransform(automaticSvg.getScreenCTM());automaticHit.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:p.x,clientY:p.y}));}
+ automaticClick(100);automaticClick(300);
+ var automaticResult=automaticHost.querySelector('.scatter-drag-result');automaticResult._referenceSelection.referencePeriod={from:automaticPoints[0].ts,to:automaticPoints[20].ts,points:automaticPoints};
+ automaticHost.querySelector('.scatter-range-analyze').click();await pause();
+ ok(automaticHost.querySelectorAll('.curation-auto-sensor').length>0,'one visible analysis click displays sensor analysis results');
+ ok(automaticHost.querySelectorAll('.curation-reference-panel').length===automaticHost.querySelectorAll('.curation-auto-sensor .curation-supply-svg').length,'every displayed sensor includes its comparison graph automatically');
+ ok(!automaticHost.querySelector('.curation-reference-apply,.curation-reference-clear'),'automatic analysis has no separate compare/show/hide controls');
+ var beforeFailure=window.fetch;window.fetch=async function(){throw Error('reference unavailable');};automaticResult._referenceSelection.referencePeriod={from:'2024-01-01',to:'2024-01-02',points:[]};automaticResult.dispatchEvent(new CustomEvent('scatter-reference-change'));await pause();ok(automaticResult.textContent.includes('분석을 중단')&&!automaticResult.querySelector('.curation-auto-sensor'),'failed selected REF never silently falls back to self baseline');window.fetch=beforeFailure;
+ var automaticClears=automaticHost.querySelector('.scatter-drag-clear');automaticClears.click();await pause();ok(!automaticHost.querySelector('.curation-reference-panel')&&!automaticResult._referenceSelection.referencePeriod,'clear all removes both analysis and comparison');automaticHost.remove();
+ // A normal wafer with identical coordinates must not steal the anomaly's hover/click.
+ var overlapHost=document.createElement('div');overlapHost.style.width='850px';document.body.appendChild(overlapHost);
+ var overlapPoints=[{tool:'A',chamber:'DSV1',recipe:'R',wafer_id:'actual-outlier',ts:'2026-01-01T01:00:00Z'},{tool:'B',chamber:'DSV1',recipe:'R',wafer_id:'normal-overlap',ts:'2026-01-01T01:00:00Z'}];
+ var overlapValues=overlapPoints.map(()=>({seconds:10,temperature:100,temperatureMin:90,temperatureMax:110,pressure:null,steps:[1]}));
+ var overlapOutlier={index:1,waferKey:curationWaferKey(overlapPoints[0]),value:100,baselineMean:10,cutoff:3,strength:30};
+ renderCurationSupplyGraph(overlapHost,{points:overlapPoints,normal:[],selectedMean:true,outliers:[overlapOutlier],outlierIndices:[1]},overlapValues,'T_test','',false,{});
+ var overlapMarks=overlapHost.querySelector('.curation-viewport-marks'),lastPoint=overlapMarks.lastElementChild;
+ ok(lastPoint.classList.contains('curation-outlier-point')&&lastPoint.dataset.waferIndex==='0','wafer identity wins over stale positional index and normal overlap');
+ ok(overlapHost.querySelector('.curation-outlier-highlight').dataset.waferIndex==='0','ring and point identify the same actual wafer');
+ ok(lastPoint.querySelector('title').textContent.includes('기준 평균 10')&&lastPoint.querySelector('title').textContent.includes('이탈 기준 ±3'),'actual baseline and cutoff explained in anomaly tooltip');
+ overlapHost.scrollIntoView();await pause();lastPoint=overlapHost.querySelector('.curation-outlier-point');var overlapRect=lastPoint.getBoundingClientRect(),hit=document.elementFromPoint(overlapRect.x+overlapRect.width/2,overlapRect.y+overlapRect.height/2);
+ ok(hit===lastPoint,'pointer hits anomalous wafer above collocated normal wafer '+(hit&&hit.outerHTML.slice(0,180))+' '+JSON.stringify({x:overlapRect.x,y:overlapRect.y,width:overlapRect.width,height:overlapRect.height,connected:lastPoint.isConnected}));hit.dispatchEvent(new MouseEvent('click',{bubbles:true}));ok(opened[opened.length-1].wid==='actual-outlier','overlapping point opens the actual anomalous wafer');
+ overlapHost.remove();
+ // Both panes use the same renderer, including min/max glyphs, time unit and raw values.
+ var parityHost=document.createElement('div');parityHost.style.width='1000px';document.body.appendChild(parityHost);
+ var parityPoints=Array.from({length:500},(_,i)=>({tool:'A',chamber:'DSV1',recipe:'R',wafer_id:'baseline-'+i,ts:new Date(Date.UTC(2025,11,1,0,0,i)).toISOString(),lot_first:i===0}));
+ var parityRows=parityPoints.map(()=>({valve_phases:{version:2,status:'ok',steps:{process:[1]}},step_timing:{steps:{1:{seconds:10}}},sensor_metrics:{mean:{T_test:{1:100}},min:{T_test:{1:90}}},peaks:{T_test:{1:110}}}));
+ var parityState={xScale:'60m',_metrics:['mean','min','max']},parityContext={points:overlapPoints,normal:[],selectedMean:true,referenceData:{points:parityPoints.slice().reverse(),rows:parityRows.slice().reverse(),phase:'process',from:parityPoints[0].ts,to:parityPoints[499].ts}};
+ renderCurationSupplyGraph(parityHost,parityContext,overlapValues,'T_test','',false,parityState);
+ var baselineSvg=parityHost.querySelector('.curation-reference-svg'),selectionSvg=parityHost.querySelector('.curation-supply-svg');
+ ok(baselineSvg.querySelectorAll('.curation-reference-point[data-metric="mean"]').length===500,'dense comparison period retains every wafer without sampling to 240');
+ ['mean','min','max'].forEach(function(metric){var baseline=baselineSvg.querySelector('.curation-reference-point[data-metric="'+metric+'"]'),selection=selectionSvg.querySelector('.curation-supply-sensor[data-metric="'+metric+'"]');ok(baseline.tagName===selection.tagName,'same marker shape for '+metric);ok(baseline.getBBox().height===selection.getBBox().height,'same marker size for '+metric);ok(baseline.getAttribute('fill')===selection.getAttribute('fill'),'same marker color for '+metric);ok(baseline.getAttribute('fill')===chamberColor(baseline.dataset.chamber)&&selection.getAttribute('fill')===chamberColor(selection.dataset.chamber),'reference and analysis both use shared chamber color for '+metric);ok(baseline.getBBox().y===selection.getBBox().y,'shared Y domain for '+metric);});
+ ok(baselineSvg.querySelector('.curation-reference-duration').getAttribute('fill-opacity')===selectionSvg.querySelector('.curation-duration-bar').getAttribute('fill-opacity'),'duration bars share appearance');
+ baselineSvg.querySelector('.curation-reference-point').dispatchEvent(new MouseEvent('click',{bubbles:true}));ok(opened[opened.length-1].wid==='baseline-0','unsorted reference rows remain paired with their own wafers');
+ includeFirst=false;renderCurationSupplyGraph(parityHost,parityContext,overlapValues,'T_test','',false,parityState);ok(parityHost.querySelector('.curation-reference-point[data-wafer-index="0"]').classList.contains('curation-lot-first'),'comparison first wafer is dimmed using its own identity');includeFirst=true;
+ // Long reference periods virtualize rather than omit samples; scrolling reveals the exact last wafer.
+ parityPoints.forEach((p,i)=>p.ts=new Date(Date.UTC(2025,11,1,0,i)).toISOString());
+ parityContext.referenceData.points=parityPoints;parityContext.referenceData.rows=parityRows;parityContext.referenceData.to=parityPoints[499].ts;
+ renderCurationSupplyGraph(parityHost,parityContext,overlapValues,'T_test','',false,parityState);
+ var beforeRefWidth=Number(parityHost.querySelector('.curation-reference-svg').viewBox.baseVal.width),parityScale=parityHost.querySelector('.curation-xscale');parityScale.value='10m';parityScale.dispatchEvent(new Event('change'));
+ ok(parityHost.querySelector('.curation-reference-svg').viewBox.baseVal.width>beforeRefWidth,'time unit redraws comparison with the same time layout');
+ var referenceScroll=parityHost.querySelector('.curation-reference-scroll');ok(referenceScroll.scrollWidth>referenceScroll.clientWidth,'reference period scrolls without compressing full history');
+ ok(parityHost.querySelectorAll('.curation-reference-point').length<300,'large reference history paints only visible points');referenceScroll.scrollLeft=referenceScroll.scrollWidth;referenceScroll.dispatchEvent(new Event('scroll'));await pause();
+ var lastReference=parityHost.querySelector('.curation-reference-point[data-wafer-index="499"]');ok(lastReference,'last comparison wafer appears after scrolling');lastReference.dispatchEvent(new MouseEvent('click',{bubbles:true}));ok(opened[opened.length-1].wid==='baseline-499','virtual comparison point opens corresponding detail');
+ var selectionScroll=parityHost.querySelector('.curation-supply-svg').parentElement;
+ ok(referenceScroll.dataset.curationScrollGroup==='reference'&&selectionScroll.dataset.curationScrollGroup==='analysis','actual graph panes register separate synchronization groups');
+ var selectedLeftBefore=selectionScroll.scrollLeft;
+ referenceScroll.scrollLeft=(referenceScroll.scrollWidth-referenceScroll.clientWidth)*.5;referenceScroll.dispatchEvent(new Event('scroll'));await pause();
+ ok(Math.abs(selectionScroll.scrollLeft-selectedLeftBefore)<2,'scrolling actual comparison graph does not move adjacent analysis graph');
+ selectionScroll.scrollLeft=(selectionScroll.scrollWidth-selectionScroll.clientWidth)*.25;selectionScroll.dispatchEvent(new Event('scroll'));await pause();
+ ok(Math.abs(referenceScroll.scrollLeft/(referenceScroll.scrollWidth-referenceScroll.clientWidth)-.5)<.01,'scrolling actual analysis graph does not move adjacent comparison graph');parityHost.remove();
  await nativeFetch('/result',{method:'POST',body:JSON.stringify({ok:true,checks:checks})});
 })().catch(e=>nativeFetch('/result',{method:'POST',body:JSON.stringify({error:e.message,stack:e.stack})}));
 '''

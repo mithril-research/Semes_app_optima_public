@@ -1874,6 +1874,25 @@ def _pin_model(fn):
     return wrapped
 
 
+def _auxiliary_config():
+    """Auxiliary routing follows the applied TCN snapshot, never filesystem guesses."""
+    config = dict(_load_app_config())
+    root = ENGINE.root
+    children = getattr(root, 'chamber_engines', {}) or {}
+    config['_auxiliary_mode'] = 'per_chamber' if children else 'integrated'
+    config['_tcn_roots'], config['_tcn_threshold_modes'] = {}, {}
+    for number in range(1, 7):
+        ch = 'DSV'+str(number)
+        engine = children.get(ch.lower()) if children else root
+        if engine is not None:
+            config['_tcn_roots'][ch] = str(engine.art)
+            config['_tcn_threshold_modes'][ch] = engine.threshold_mode
+    config['_tcn_model_identity'] = _model_id()
+    config['_tcn_model_aliases'] = list({value for value in
+        (_model_id(), _legacy_model_id(), getattr(root, '_history_legacy_identity', None)) if value})
+    return config
+
+
 # 마지막 검사 결과 캐시(상세/이미지 endpoint 가 재로딩 없이 재사용)
 STATE: Dict = {"folder": str(_inbox()), "results": [], "recs": {}, "inspected_at": None,
                "progress": {"active": False, "done": 0, "total": 0, "phase": "", "folder": ""},
@@ -2565,7 +2584,7 @@ def _result_for(rec, auxiliary=True) -> Dict:
     _component_input = dict(result, score_raw=sv["effective_score_raw"], threshold_raw=_decision,
                             ratio_thr=sv["effective_score_raw"] / _decision if _decision > 0 else None)
     if auxiliary:
-        result["score_components"] = ISCORE.inspect(rec.get("source_path"), _component_input, _WRITABLE, _load_app_config())
+        result["score_components"] = ISCORE.inspect(rec.get("source_path"), _component_input, _WRITABLE, _auxiliary_config())
     else:
         result["_aux_input"] = _component_input
     return result
@@ -2591,7 +2610,7 @@ def _results_with_aux(recs, chamber=None):
             components = ISCORE.inspect_many(
                 [rec.get("source_path") for rec, result in valid],
                 [result.pop("_aux_input") for rec, result in valid],
-                _WRITABLE, _load_app_config(), checkpoint=_pause_gate)
+                _WRITABLE, _auxiliary_config(), checkpoint=_pause_gate)
             for (rec, result), component in zip(valid, components):
                 result["score_components"] = component
         for row in batch:
@@ -3045,11 +3064,12 @@ def _model_sig(art=None) -> str:
         d = Path(art if art is not None else ENGINE.root.art)
         parts = [str(d), "onnx-normalization-v1", "wafer-score-override-v1", "cylinder-input-v1"]
         for p in sorted(d.rglob("*")):
-            if p.is_file() and p.suffix.lower() in (".onnx", ".pt", ".json", ".npz"):
+            if p.is_file() and p.name.lower() != "score_scaling.json" and p.suffix.lower() in (".onnx", ".pt", ".json", ".npz"):
                 st = p.stat()
                 parts.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
         parts.append(json.dumps(_load_app_config().get("sensor_aliases") or {}, sort_keys=True))
-        parts.append(json.dumps({ch: {k: v for k, v in ver.items() if k != "locations"}
+        parts.append(json.dumps({ch: {k: v for k, v in ver.items() if k in
+                                ('step_time_inference', 'cylinder_inference')}
                                 for ch, ver in ISCORE.versions(_WRITABLE, _load_app_config()).items()}, sort_keys=True))
         return hashlib.md5("|".join(parts).encode("utf-8", "ignore")).hexdigest()[:16]
     except Exception:                                     # noqa: BLE001
@@ -3338,7 +3358,7 @@ def run_inspection(folder: Path, replace_results: bool = True, chamber=None,
                      "end_ts": _end_ts_and_date(s)[0]}
                 _saved = _load_archive(str(e["d"]), s)
                 if _saved:
-                    r["score_components"] = ISCORE.archived(_saved["meta"])
+                    r["score_components"] = ISCORE.current_components(_saved["meta"], ISCORE.status_versions(_WRITABLE, _auxiliary_config()).get(str(r.get("chamber") or "").upper(), {}))
                 results.append(r)
                 _append_history([r])                      # 이력은 (date,wafer) 최신 1건으로 dedup 됨
             except Exception as e2:                       # noqa: BLE001
@@ -3564,8 +3584,13 @@ def _append_history(results: List[Dict]):
             e = _hist_entry(r, mid)
             _HIST_IDX["rows"][(e["date"], str(e["wafer_id"]), str(e.get("model") or ""))] = e
             _HIST_IDX["by_stem"].setdefault(str(e["wafer_id"]), set()).add(mid)
+        _HIST_IDX["revision"] = _HIST_IDX.get("revision", 0) + 1
         _HIST_IDX["sorted"] = None                        # 다음 조회 때 재정렬
-        _SCATTER_CACHE.update(sig=None, map={})  # Same-count reinspection must refresh components.
+        # Reinspection replaces rows without necessarily changing their count.
+        # Drop derived rows as well as the final scatter/dashboard responses.
+        _RELIVE_CACHE.update(key=None, rows=None)
+        _SCATTER_CACHE.update(sig=None, map={})
+        _AGG_CACHE.clear()
     _load_ntp()                                          # 사이드맵에도 반영(과거 이력 조회 시 재사용)
     _new = {str(r["wafer_id"]): int(r["n_tp"]) for r in results
             if _isnum(r.get("n_tp")) and int(r.get("n_tp") or 0) > 0}
@@ -3575,7 +3600,7 @@ def _append_history(results: List[Dict]):
         _flush_ntp()
 
 
-_HIST_IDX: Dict = {"built": False, "rows": {}, "by_stem": {}, "sorted": None}
+_HIST_IDX: Dict = {"built": False, "rows": {}, "by_stem": {}, "sorted": None, "revision": 0, "epoch": os.urandom(12).hex()}
 
 
 def _hist_index_ensure():
@@ -3640,6 +3665,7 @@ def _hist_index_reset():
         _HIST_IDX["by_stem"] = {}
         _HIST_IDX["sorted"] = None
         _HIST_IDX["built"] = True
+        _HIST_IDX["revision"] = _HIST_IDX.get("revision", 0) + 1
 
 
 def _read_history() -> List[Dict]:
@@ -4247,6 +4273,9 @@ def _atomic_savez(p, arrays: Dict):
     with open(tmp, "wb") as f:                            # 파일객체로 넘겨 .npz 자동확장 방지
         np.savez_compressed(f, **arrays)
     os.replace(tmp, p)                                    # 원자적 교체(리눅스/윈도우 공통)
+    # Publish a second generation after async writes: readers may have seen the old NPZ.
+    with _HIST_LOCK:
+        _HIST_IDX["revision"] = _HIST_IDX.get("revision", 0) + 1
 
 
 _ARCHIVE_Q: Optional[queue.Queue] = None
@@ -4555,6 +4584,7 @@ def _prune_history() -> int:
         for k in drop:
             _HIST_IDX["rows"].pop(k, None)
         if drop:
+            _HIST_IDX["revision"] = _HIST_IDX.get("revision", 0) + 1
             _HIST_IDX["sorted"] = None
             _HIST_IDX["by_stem"] = {}
             for (d_, wid, model_), e in _HIST_IDX["rows"].items():
@@ -6210,6 +6240,19 @@ def api_sensors():
         "io": _cols("io_cols"),                           # IO 명령
         "aliases": aliases,                               # {데이터명: 모델센서명}
     }
+
+
+@app.get("/api/full-analysis/revision")
+def api_full_analysis_revision():
+    """Cheap freshness token; no scatter serialization or archive/model inference."""
+    _hist_index_ensure()
+    with _HIST_LOCK:
+        generation = (_HIST_IDX.get('epoch'), _HIST_IDX.get('revision', 0))
+    model = _model_id()
+    sensors = api_sensors()
+    signature = [os.getpid(), IDENTITY, model, generation, _recipe_mult_sig(), _score_mode(), sensors]
+    revision = hashlib.sha256(json.dumps(signature, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    return {'model_id': model, 'revision': revision, 'sensors': sensors}
 
 
 class AliasReq(BaseModel):
@@ -8374,7 +8417,7 @@ def api_scatter(limit: int = 300, hours: float = 0, chamber: str = "all",
     rows = _history_for_current_model()
     # ★ 응답 캐시: 상한 제거 후 N점 전체를 매 폴링마다 재직렬화하면 대량(2만+)에서 무겁다.
     #   이력(모델·길이·배율·모드)이 그대로고 같은 파라미터면 직전 응답 재사용.
-    _aux_versions = ISCORE.status_versions(_WRITABLE, _load_app_config())
+    _aux_versions = ISCORE.status_versions(_WRITABLE, _auxiliary_config())
     _aux_version = json.dumps(_aux_versions, sort_keys=True)
     _sig = (_model_id(), len(rows), _recipe_mult_sig(), _score_mode(), _aux_version)
     _key = (limit, hours, chamber, start, end, recipe, chambers, recipes)
@@ -9172,6 +9215,7 @@ def api_export_html(detail_limit: int = 50, sensor_top: int = 12,
                        #   앱과 다른 화면이 된다(사용자 보고).
                        "lot": _lot_of(p.get("wafer_id")),
                        "lot_first": bool(p.get("lot_first")),   # 첫 장 흐리게 표시용
+                       "score_components": p.get("score_components"), "tool": p.get("tool"), "equipment": p.get("equipment"),
                        "recipe": p.get("recipe"), "mean_recipe": p.get("mean_recipe"), "ratio": p.get("ratio"),
                        "score": p.get("score", p.get("ratio")), "verdict": p.get("verdict"),
                        # ★ 등급(주의/경고/심각)을 그대로 담아야 내보낸 HTML 이 같은 화면이 된다
@@ -9268,6 +9312,7 @@ def api_export_html(detail_limit: int = 50, sensor_top: int = 12,
                          "ts": w["ts"], "n_flag_sensor": m.get("n_flag_sensor")},
                 "wseries": api_archive_wafer_series(date, wid),
                 "sensorsAll": sa, "appSensorScores": api_archive_app_sensor_scores(date, wid),
+                "scoreComponents": api_archive_score_components(date, wid),
                 "sensorSeries": ss, "z": zc, "cols": cols}
         except Exception:                                     # noqa: BLE001
             traceback.print_exc()
@@ -10649,7 +10694,7 @@ def api_archive_score_components(date: str, wid: str):
     arch = _load_archive(date, wid)
     if arch is None:
         raise HTTPException(404, "웨이퍼 아카이브 없음")
-    current = ISCORE.status_versions(_WRITABLE, _load_app_config())
+    current = ISCORE.status_versions(_WRITABLE, _auxiliary_config())
     chamber = str(arch["meta"].get("chamber") or "").upper()
     return ISCORE.current_components(arch["meta"], current.get(chamber, {}))
 

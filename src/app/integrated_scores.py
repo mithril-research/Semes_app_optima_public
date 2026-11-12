@@ -9,12 +9,14 @@ import json
 import os
 import re
 import threading
+import zipfile
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 import numpy as np
 from src import sensor_names as SN
 from .auxiliary import golden_data as gd, golden_scoring as gs, step_data as sd
 from .auxiliary.artifact_paths import artifact_file
+from . import score_scaling as SS
 
 _LOCK = threading.RLock()
 _CACHE = {}
@@ -104,7 +106,7 @@ def default_aux_parent(root, folder):
 def paths(root, config, chamber):
     root = Path(root)
     chamber = str(chamber or "").upper()
-    if chamber not in {"DSV%d" % i for i in range(1, 7)}:
+    if config.get("_auxiliary_mode") != "integrated" and chamber not in {"DSV%d" % i for i in range(1, 7)}:
         return None, None
     def resolve(value):
         p = Path(str(value).replace("\\", "/"))
@@ -115,14 +117,18 @@ def paths(root, config, chamber):
         ("cylinder", "실린더", "golden_meta.json", "IO_CYLINDER_ARTIFACTS_ROOT"),
     ):
         parent = config.get(kind + "_artifacts_root") or os.getenv(env) or str(default_aux_parent(root, folder))
-        value = (config.get(kind + "_by_chamber") or {}).get(chamber) or str(Path(parent) / chamber)
-        found.append(artifact_directory(resolve(value), filename))
+        value = (str(Path(parent) / "통합모델") if config.get("_auxiliary_mode") == "integrated" else
+                 (config.get(kind + "_by_chamber") or {}).get(chamber) or str(Path(parent) / chamber))
+        found.append(resolve(value) if config.get("_auxiliary_mode") in ("integrated", "per_chamber") else artifact_directory(resolve(value), filename))
     return tuple(found)
 
 
 
 def cylinder_candidates(root, config, chamber):
     """Ordered whole packages; shared root must never resolve to another DSV."""
+    if config.get("_auxiliary_mode") in ("integrated", "per_chamber"):
+        directory = paths(root, config, chamber)[1]
+        return [directory] if directory is not None else []
     chamber = str(chamber or "").upper()
     if chamber not in {"DSV%d" % i for i in range(1, 7)}:
         return []
@@ -187,34 +193,54 @@ def cylinder_routing_version(candidates):
 def scale_cylinder_ratio(raw_ratio, info):
     if "combined_score_scaling" not in info:
         return raw_ratio, False
-    scaling = info["combined_score_scaling"]
-    if not isinstance(scaling, dict) or scaling.get("method") != "linear_threshold_anchored":
-        raise ValueError("지원하지 않는 실린더 scaling 방식")
-    if scaling.get("source") != "train_normal" or scaling.get("input_score") != "max_threshold_ratio":
-        raise ValueError("실린더 scaling 학습 기준 계약 오류")
-    lower, anchor, denominator, output = (float(scaling[k]) for k in
-        ("lower_anchor", "threshold_anchor", "denominator", "output_threshold"))
-    if not all(np.isfinite(v) for v in (lower, anchor, denominator, output)):
-        raise ValueError("실린더 scaling 값이 유한하지 않음")
-    if denominator <= 0 or not np.isclose(denominator, anchor-lower, rtol=1e-6, atol=1e-8):
-        raise ValueError("실린더 scaling anchor/denominator 불일치")
-    if not np.isclose(anchor, 1.0) or not np.isclose(output, 1.0):
-        raise ValueError("통합 점수 판정 기준 1 계약 불일치")
-    if scaling.get("clip_above") is not False or scaling.get("clip_below_zero") is not True:
-        raise ValueError("실린더 clipping 계약 오류")
-    if np.isposinf(raw_ratio):
-        return float("inf"), True
-    scaled = max(0.0, (float(raw_ratio)-lower)/denominator)
-    if not np.isfinite(scaled):
-        raise ValueError("실린더 scaling 결과가 유한하지 않음")
-    return scaled, True
+    return SS.scale(raw_ratio, info['combined_score_scaling'], 'max_threshold_ratio'), True
+
+
+def _display_metadata(name):
+    """Only display/audit fields; deployed thresholds and model arrays stay hashed."""
+    return (name in ('combined_score_scaling', 'threshold_method', 'threshold_sigma')
+            or name.startswith('combined_score_scaling_')
+            or ('_'+name).endswith(('_threshold_method', '_threshold_sigma', '_threshold_candidates'))
+            or name.startswith('train_') and name.endswith('_threshold_ratios')
+            or ('_'+name).endswith(('_threshold_conformal', '_threshold_robust_sigma',
+                              '_threshold_robust_median', '_threshold_robust_mad',
+                              '_threshold_median', '_threshold_mad', '_robust_median', '_robust_mad')))
+
+
+def _inference_json(value, legacy=False):
+    if isinstance(value, dict):
+        return {k: _inference_json(v, legacy) for k, v in value.items()
+                if (k != 'combined_score_scaling' if legacy else not _display_metadata(k))}
+    if isinstance(value, list):
+        return [_inference_json(v, legacy) for v in value]
+    return value
+
+
+def _hash_inference_npz(hasher, path):
+    # Hash original NPY payloads, never load object arrays or include ZIP timestamps.
+    try:
+        archive = zipfile.ZipFile(path)
+    except zipfile.BadZipFile:
+        hasher.update(path.read_bytes())
+        return
+    with archive:
+        hasher.update(b'npz-inference-arrays-v1:')
+        for entry in sorted(archive.infolist(), key=lambda item: item.filename):
+            name = entry.filename
+            key = name[:-4] if name.endswith('.npy') else name
+            if _display_metadata(key):
+                continue
+            hasher.update(json.dumps([name, entry.file_size], separators=(',', ':')).encode())
+            with archive.open(entry) as stream:
+                for block in iter(lambda: stream.read(1024*1024), b''):
+                    hasher.update(block)
 
 
 def artifact_digests(root):
     """Canonical POSIX version and exact legacy Linux/Windows hash variants."""
     if root is None or not root.is_dir():
         return {"canonical": "missing", "posix": "missing", "windows": "missing"}
-    files = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in (".json", ".npz", ".joblib", ".onnx")]
+    files = [p for p in root.rglob("*") if p.is_file() and p.name.lower() != "score_scaling.json" and p.suffix.lower() in (".json", ".npz", ".joblib", ".onnx")]
     canonical = sorted(files, key=lambda p: p.relative_to(root).as_posix())
     signature = tuple((p.relative_to(root).as_posix(), p.stat().st_size, p.stat().st_mtime_ns) for p in canonical)
     cache_key = ("portable-digests", str(root))
@@ -223,21 +249,31 @@ def artifact_digests(root):
         if cached and cached[0] == signature:
             return cached[1]
     result = {}
-    orders = {"canonical": canonical, "posix": sorted(files, key=lambda p: p.relative_to(root).parts),
+    orders = {"canonical": canonical, "canonical_v2": canonical, "posix": sorted(files, key=lambda p: p.relative_to(root).parts),
               "windows": sorted(files, key=lambda p: PureWindowsPath(p.relative_to(root).as_posix()))}
     for kind, ordered in orders.items():
-        if kind == "posix" and ordered == canonical:
-            result[kind] = result["canonical"]
-            continue
         h = hashlib.sha256()
         for p in ordered:
             name = p.relative_to(root).as_posix()
             if kind == "windows":
                 name = name.replace("/", "\\")
             h.update(name.encode())
-            with p.open("rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(chunk)
+            if kind in ("canonical", "canonical_v2") and p.suffix.lower() == ".json":
+                raw = p.read_bytes()
+                try:
+                    value = json.loads(raw.decode('utf-8-sig'))
+                    clean = _inference_json(value, legacy=kind == 'canonical_v2')
+                    if kind == "canonical" or clean != value or p.name == "golden_meta.json":
+                        raw = json.dumps(clean, sort_keys=True, separators=(',', ':')).encode()
+                except (ValueError, UnicodeError):
+                    pass
+                h.update(raw)
+            elif kind == 'canonical' and p.suffix.lower() == '.npz':
+                _hash_inference_npz(h, p)
+            else:
+                with p.open("rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        h.update(chunk)
         result[kind] = h.hexdigest()
     with _LOCK:
         _CACHE[cache_key] = (signature, result)
@@ -248,12 +284,45 @@ def artifact_digest(root):
     return artifact_digests(root)["canonical"]
 
 
+def inference_digest(root):
+    if root is None or not Path(root).is_dir():
+        return "missing"
+    root = Path(root)
+    files = sorted(p for p in root.rglob("*") if p.is_file() and p.name.lower() != "score_scaling.json"
+                   and p.suffix.lower() in (".json", ".npz", ".joblib", ".onnx"))
+    signature = tuple((p.relative_to(root).as_posix(), p.stat().st_size, p.stat().st_mtime_ns) for p in files)
+    cache_key = ('inference-only', str(root))
+    with _LOCK:
+        cached = _CACHE.get(cache_key)
+        if cached and cached[0] == signature:
+            return cached[1]
+    h = hashlib.sha256(b'inference-content-v1:')
+    for p in files:
+        h.update(p.relative_to(root).as_posix().encode())
+        if p.suffix.lower() == '.json':
+            try:
+                h.update(json.dumps(_inference_json(json.loads(p.read_text(encoding='utf-8-sig'))), sort_keys=True,
+                                    separators=(',', ':')).encode())
+            except (ValueError, UnicodeError):
+                h.update(p.read_bytes())
+        elif p.suffix.lower() == '.npz':
+            _hash_inference_npz(h, p)
+        else:
+            with p.open('rb') as stream:
+                for block in iter(lambda: stream.read(1024*1024), b''):
+                    h.update(block)
+    with _LOCK:
+        _CACHE[cache_key] = (signature, h.hexdigest())
+    return h.hexdigest()
+
+
 def load_artifacts(root, kind):
     filename = "step_time_meta.json" if kind == "step_time" else "golden_meta.json"
     if root is None or not (root / filename).is_file():
         raise ValueError(("스텝 시간" if kind == "step_time" else "실린더") + " 모델 없음: " + (str(root / filename) if root is not None else "DSV 챔버 미확인"))
     digest = artifact_digest(root)
-    key = (kind, str(root), digest + ":" + SN.mapping_signature())
+    display_digest = SS.context(root, kind)['digest'] if kind == 'cylinder' else ''
+    key = (kind, str(root), digest + ':' + display_digest + ':' + SN.mapping_signature())
     with _LOCK:
         if key not in _CACHE:
             meta = SN.normalize(json.loads((root / filename).read_text(encoding="utf-8-sig")))
@@ -324,7 +393,7 @@ def step_time_score(root, sample):
                         "robust_deviation": dev, "contribution": float(contribution[i]),
                         "ratio": dev, "label": "ProcessStep %s 소요시간" % step})
     return {"available": True, "reason": "", "score": score, "threshold": threshold, "ratio": total_ratio,
-            "step_details": details, "artifact_digest": bundle["digest"], "version_scheme": VERSION_SCHEME, "group": key}
+            "step_details": details, "raw_score": score, "raw_ratio": total_ratio, "inference_digest": inference_digest(root), "artifact_digest": bundle["digest"], "version_scheme": VERSION_SCHEME, "group": key}
 
 
 
@@ -369,13 +438,20 @@ def cylinder_score(root, sample):
             bundle["groups"][key] = (session, stats)
         session, stats = bundle["groups"][key]
     features = list(meta["feature_names"])
-    if features != gd.feature_names(False, "cylinder"):
-        raise ValueError("지원하지 않는 실린더 feature 순서: " + str(features))
+    base_features = gd.feature_names(False, "cylinder")
+    if not features or len(set(features)) != len(features) or any(name not in base_features for name in features):
+        raise ValueError("실린더 artifact feature 데이터 없음: " + str(features))
+    feature_order = [base_features.index(name) for name in features]
     lengths = {int(k): int(v) for k, v in info["step_lengths"].items()}
-    if 0 in lengths or set(lengths) != set(int(v) for v in sample.frame.ProcessStep if int(v) > 0):
-        raise ValueError("실린더 모델 스텝 구성 불일치")
+    actual_steps = {int(v) for v in sample.frame.ProcessStep if int(v) > 0}
+    expected_steps = set(lengths)
+    if 0 in lengths or expected_steps != actual_steps:
+        raise ValueError("실린더 모델 스텝 구성 불일치 · 그룹 %s · 모델 스텝 %s · 로그 스텝 %s · 누락 %s · 추가 %s%s" % (
+            key, sorted(expected_steps), sorted(actual_steps),
+            sorted(expected_steps-actual_steps), sorted(actual_steps-expected_steps),
+            " · 모델 설정에 스텝 0 포함" if 0 in lengths else ""))
     std = gd.Standardizer.from_json(info["standardizer"])
-    raw = gd.align_sample(sample, lengths, False, "cylinder")
+    raw = gd.align_sample(sample, lengths, False, "cylinder")[:, feature_order]
     x = std.transform(raw).astype(np.float32)
     golden = session.run(["golden"], {manifest.get("input_name", "x"): x[None]})[0][0]
     if golden.shape != x.shape or not np.all(np.isfinite(golden)):
@@ -384,6 +460,7 @@ def cylinder_score(root, sample):
     steps = sorted(offsets, key=int)
     mode = info.get("cylinder_score_mode", "legacy")
     original, original_steps = gd.original_feature_sequence(sample, False, "cylinder")
+    original = original[:, feature_order]
     if "model_golden_scaled" in stats and not np.allclose(golden, stats["model_golden_scaled"], rtol=1e-6, atol=1e-6):
         raise ValueError("ONNX와 stats의 고정 golden 불일치: artifact 폴더를 함께 교체하세요")
     golden_raw = np.asarray(stats.get("model_golden_raw", std.inverse(golden)), dtype=np.float32)
@@ -430,7 +507,7 @@ def cylinder_score(root, sample):
         matrices["spike"], thresholds["spike"] = spike.matrix, info["spike_threshold"]
     ratios = {name: cylinder_ratio(float(matrix.max()), thresholds[name], key, name) for name, matrix in matrices.items()}
     details = []
-    labels = ["C1", "C2", "C_DIFF"]
+    labels = features
     for i, step in enumerate(steps):
         a, b = map(int, offsets[step])
         for j, name in enumerate(features):
@@ -440,19 +517,30 @@ def cylinder_score(root, sample):
                 if tk not in stats:
                     raise ValueError("셀 임계값 누락: " + tk)
                 cell_ratios[kind] = cylinder_ratio(matrix[i, j], stats[tk][i, j], key, tk, step, labels[j]+" ("+name+")")
-            details.append({"step": int(step), "sensor": name, "label": labels[j]+" / ProcessStep "+step,
+            details.append({"step": int(step), "sensor": name, "label": name+" / ProcessStep "+step,
                             **safe_ratio(max(cell_ratios.values())),
                             "ratios": {k: safe_ratio(v)["ratio"] for k, v in cell_ratios.items()},
                             "ratio_states": {k: safe_ratio(v) for k, v in cell_ratios.items()},
                             "raw": raw[a:b, j].tolist(), "golden": golden_raw[a:b, j].tolist()})
     raw_ratio = max(ratios.values())
-    scaled_ratio, applied = scale_cylinder_ratio(raw_ratio, info)
+    scaling_error = ''
+    contract = info.get('combined_score_scaling')
+    try:
+        scaled_ratio, applied = scale_cylinder_ratio(raw_ratio, info)
+    except (ValueError, TypeError, KeyError, OverflowError, ZeroDivisionError) as exc:
+        scaling_error = str(exc)
+        # An invalid display contract must never make raw inference unavailable.
+        scaled_ratio, applied = raw_ratio, False
     return dict(available=True, reason="", **safe_ratio(scaled_ratio),
                 raw_ratio=safe_ratio(raw_ratio)["ratio"], raw_ratio_infinite=bool(np.isposinf(raw_ratio)),
                 ratio_states={k: safe_ratio(v) for k, v in ratios.items()},
-                scaling_applied=applied, scaling_version=(info.get("combined_score_scaling") or {}).get("version"),
+                scaling_applied=applied, scaling_version=contract.get('version') if applied else None,
+                scaling_digest=SS.digest(contract) if applied else None, normalization_reason=scaling_error,
+                normalized_ratio=safe_ratio(scaled_ratio)['ratio'] if applied else None,
+                normalized_ratio_infinite=bool(applied and np.isposinf(scaled_ratio)),
                 **{k+"_ratio": safe_ratio(v)["ratio"] for k, v in ratios.items()}, step_sensor_details=details,
-                artifact_digest=component_version(root, "cylinder"), version_scheme=VERSION_SCHEME, group=key)
+                feature_names=features, raw_score=safe_ratio(raw_ratio)["ratio"], threshold=1.0,
+                inference_digest=inference_digest(root), artifact_digest=component_version(root, "cylinder"), version_scheme=VERSION_SCHEME, group=key)
 
 
 def inspect_many(sources, results, root, config, checkpoint=None):
@@ -461,6 +549,7 @@ def inspect_many(sources, results, root, config, checkpoint=None):
     if len(sources) != len(results):
         raise ValueError("source/result count mismatch")
     outputs, pv_groups, routing_versions = [], {}, {}
+    current_versions = status_versions(root, config)
     for source, result in zip(sources, results):
         if checkpoint:
             checkpoint()
@@ -469,6 +558,11 @@ def inspect_many(sources, results, root, config, checkpoint=None):
         values, sample = {}, None
         for kind, directory, fn in (("step_time", step_root, step_time_score), ("cylinder", cylinder_root, cylinder_score)):
             try:
+                if config.get('_auxiliary_mode') in ('integrated', 'per_chamber'):
+                    filename = 'step_time_meta.json' if kind == 'step_time' else 'golden_meta.json'
+                    if directory is None or not (directory/filename).is_file():
+                        title = 'StepTime' if kind == 'step_time' else '실린더'
+                        raise ValueError(title+' 통합모델 없음' if config['_auxiliary_mode']=='integrated' else chamber+' '+title+' 모델 없음')
                 if kind == "step_time":
                     bundle = load_artifacts(directory, kind)
                 if sample is None:
@@ -492,12 +586,14 @@ def inspect_many(sources, results, root, config, checkpoint=None):
             except Exception as exc:
                 values[kind] = unavailable(("%s " % chamber) + str(exc))
                 report_unavailable(kind, "%s: %s" % (chamber, exc))
-        outputs.append(combine(tcn_component(result), values["step_time"], values["cylinder"]))
+        combined = combine(tcn_component(result), values["step_time"], values["cylinder"])
+        outputs.append(combined)
     for (_, directory, _, group), entry in pv_groups.items():
         if checkpoint:
             checkpoint()
         explain_batch(Path(directory), group, entry["rows"], entry["bundle"], _LOCK, checkpoint)
-    return outputs
+    return [SS.decorate(output, current_versions.get(str(result.get('chamber') or '').upper(), {}), result, fresh=True)
+            for output, result in zip(outputs, results)]
 
 
 def inspect(source, result, root, config):
@@ -568,13 +664,25 @@ def versions(root, config):
             "cylinder": cylinder_routing_version(candidates),
             "legacy_step_time": sorted(set(artifact_digests(step).values()) - {"missing"}),
             "legacy_cylinder": legacy_cylinder_packages(candidates),
+            "selection_mode": config.get('_auxiliary_mode'),
+            "step_time_inference": inference_digest(step),
+            "cylinder_inference": [inference_digest(p) for p in candidates],
+            "model_identity": config.get('_tcn_model_identity'),
+            "model_aliases": config.get('_tcn_model_aliases', []),
+            "normalization": {
+                'tcn': SS.context((config.get('_tcn_roots') or {}).get(ch), 'tcn', (config.get('_tcn_threshold_modes') or {}).get(ch)),
+                'step_time': SS.context(step, 'step_time'),
+                'cylinder': SS.context(candidates[0] if candidates else None, 'cylinder'),
+            },
             "locations": {"step_time": str(step), "cylinder": " / ".join(map(str, candidates))},
         }
     return result
 
 
 def legacy_component_matches(kind, component, current):
-    if component.get("version_scheme"):
+    if component.get("version_scheme") not in (None, VERSION_SCHEME):
+        return False
+    if component.get("version_scheme") and not current.get('selection_mode'):
         return False
     saved = component.get("artifact_digest")
     if kind == "step_time":
@@ -618,6 +726,11 @@ def current_components(result, current):
         if kind == "cylinder":
             valid = valid and str(c.get("artifact_digest", "")).endswith(":" + CYLINDER_RATIO_CONTRACT)
         valid = valid or legacy_component_matches(kind, c, current)
+        if c.get('inference_digest') and current.get('selection_mode') and c.get('selection_mode') == current.get('selection_mode'):
+            inference_match = c['inference_digest'] == current.get('step_time_inference') if kind == 'step_time' else c['inference_digest'] == (current.get('cylinder_inference') or [None])[0]
+            valid = valid or inference_match
+        if c.get('selection_mode') and current.get('selection_mode') and c['selection_mode'] != current['selection_mode']:
+            valid = False
         if valid:
             status, reason = "current", "검사 당시 저장 결과"
         elif not current:
@@ -634,4 +747,4 @@ def current_components(result, current):
         c["current_model_reason"] = reason
         if status != "current":
             report_unavailable(kind, reason)
-    return components
+    return SS.decorate(components, current, result)

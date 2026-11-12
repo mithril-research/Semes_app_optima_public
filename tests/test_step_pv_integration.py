@@ -152,7 +152,7 @@ def test_microbatch_server_integration():
         assert auxiliary is False
         if rec['source_path']==2:raise ValueError('one bad wafer')
         return {'_aux_input':{},'chamber':None}
-    ns=dict(_pause_gate=lambda:None,_result_for=result,ISCORE=SimpleNamespace(inspect_many=many),_WRITABLE=Path('.'),_load_app_config=lambda:{})
+    ns=dict(_pause_gate=lambda:None,_result_for=result,ISCORE=SimpleNamespace(inspect_many=many),_WRITABLE=Path('.'),_load_app_config=lambda:{},_auxiliary_config=lambda:{})
     exec(compile(ast.Module(body=[node],type_ignores=[]),'<batch>','exec'),ns)
     out=list(ns['_results_with_aux']([dict(source_path=i) for i in range(65)],'DSV2'))
     assert len(out)==65 and out[2][2] is not None
@@ -248,12 +248,16 @@ def test_archive_api_returns_saved_pv_without_source(tmp_path):
     archive=tmp_path/'wafer.npz';np.savez_compressed(archive,meta_json=json.dumps(meta,allow_nan=False))
     with np.load(archive,allow_pickle=False) as z:stored=json.loads(str(z['meta_json']))
     tree=ast.parse(Path('src/app/server.py').read_text());node=next(n for n in tree.body if getattr(n,'name','')=='api_archive_score_components');node.decorator_list=[]
-    ns=dict(_load_archive=lambda *a:{'meta':stored},ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{})
+    ns=dict(_load_archive=lambda *a:{'meta':stored},ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{},_auxiliary_config=lambda:{})
     exec(compile(ast.Module(body=[node],type_ignores=[]),'<api>','exec'),ns)
     result=ns['api_archive_score_components']('2026-11-02','missing-original-log')
     assert result['step_time']['pv']['events']==score['pv']['events']
     # A changed PV model is advisory; saved events remain historical facts.
     metadata=root/'pv_explainer_meta.json';metadata.write_text(metadata.read_text()+' ')
+    result=ns['api_archive_score_components']('2026-11-02','missing-original-log')
+    assert result['step_time']['current_model_status']=='current'  # Formatting is not an inference change.
+    changed=json.loads(metadata.read_text());changed['models']['event']['target_value'] += 1
+    metadata.write_text(json.dumps(changed))
     result=ns['api_archive_score_components']('2026-11-02','missing-original-log')
     assert result['step_time']['available'] and result['step_time']['current_model_status']=='different'
     assert result['step_time']['pv']['events']==score['pv']['events']

@@ -9,6 +9,7 @@
   - 상세(누적/센서/overlay)는 실제 아카이브 응답을 구워넣고, zone-contrib 만 baked z 로 클라이언트 계산.
 """
 import base64
+import hashlib
 import json
 from pathlib import Path
 from src import sensor_names as SN
@@ -22,6 +23,7 @@ _MOCK_TMPL = r"""
   var WAFERS = __WAFERS__;
   var DETAIL = __DETAIL__;   // {"date/wid": {meta, wseries, sensorsAll, sensorSeries:{j:...}, z:[[..]], cols:[..]}}
   var CFG = __CFG__;
+  window.SEMES_CUSTOM_PHASE_SCOPE = CFG.ui_build_scope || 'offline-unversioned';
   window.SEMES_TREND_EXPORT = CFG.trend_export || null;
   window.SEMES_EXPORT_FEATURES = CFG.export_features || {scores:true,trends:true,detail:true};
   var RECIPES = CFG.recipes||[];                 // 데이터에 실제로 있는 유형(체크박스용)
@@ -649,6 +651,7 @@ _MOCK_TMPL = r"""
       var am=url.match(/\/api\/archive\/(\d{4}-\d{2}-\d{2})\/([^\/?]+)(\/[^?]*)?(\?.*)?$/);
       if(am){
         var date=am[1],wid=decodeURIComponent(am[2]),sub=am[3]||'',key=date+'/'+wid;
+        if(sub==='/score-components'){var savedDetail=DETAIL[key];return R(savedDetail&&savedDetail.scoreComponents||(WAFERS.find(function(w){return w.date===date&&w.wafer_id===wid;})||{}).score_components||{});}
         if(sub.indexOf('/sensors-app-score')===0 && OFF.wafers[key]){
           var selection=isPost?JSON.parse(opts.body):JSON.parse(q(url,'selection','null'));
           return R(selectedScore(key,selection));
@@ -683,6 +686,7 @@ _MOCK_TMPL = r"""
         return R({days:RETEN,unlimited:RETEN===0});}
       if(url.indexOf('/api/chamber-paths')===0) return R(CFG.chamber_paths||{paths:{},exists:{}});
       if(url.indexOf('/api/models')===0) return R(CFG.models||{models:[],current_dir:'',default_dir:''});
+      if(url.indexOf('/api/full-analysis/revision')===0) return R({model_id:CFG.model_id,revision:'offline:'+CFG.model_id,sensors:{input_sensors:SENSORS,recon_sensors:CFG.recon_sensors||SENSORS,io:CFG.io||[]}});
       if(url.indexOf('/api/sensors')===0) return R({input_sensors:SENSORS,recon_sensors:CFG.recon_sensors||SENSORS,io:CFG.io||[]});
       // ── 데모에 없는 '설정·작업' API ──
       //   서버가 있어야 뜻이 있는 것들이다(장비 설정 읽기·폴더 탐색·LOT 채우기).
@@ -792,6 +796,10 @@ def build_export_html(index_html: str, wafers: list, detail: dict, cfg: dict,
     """index.html 원문 + 스냅샷(WAFERS/DETAIL/CFG) → 단일 데모 HTML 문자열."""
     wafers, detail, cfg = SN.normalize(wafers), SN.normalize(detail), SN.normalize(cfg)
     cfg = dict(cfg)
+    script_dir = Path(static_dir) if static_dir else Path(__file__).parent / 'static'
+    phase_script = script_dir / 'full_analysis.js'
+    ui_source = index_html + (phase_script.read_text(encoding='utf-8') if phase_script.is_file() else '')
+    cfg.setdefault('ui_build_scope', 'offline:' + hashlib.sha256(ui_source.encode('utf-8')).hexdigest())
     features = dict(cfg.get("export_features") or {"scores": True, "trends": True, "detail": True})
     features = {key: bool(features.get(key, True)) for key in ("scores", "trends", "detail")}
     original = cfg.get("export_features") or {}
