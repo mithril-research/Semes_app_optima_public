@@ -15,10 +15,19 @@ class UIScriptSyntaxTests(unittest.TestCase):
         exported = build_export_html(source, [], {}, {'export_manual_query': True})
         for html in (source, exported):
             self.assertNotIn('id="meanShiftPanel"', html)
+            self.assertNotIn('id="view-trends"', html)
+            self.assertNotIn('data-view="trends"', html)
+            self.assertIn('id="view-full-analysis"', html)
             self.assertNotIn('id="wtPanel"', html)
             self.assertNotIn('id="wtBody"', html)
             self.assertNotIn('/api/scatter/means', html)
             self.assertIn('function mountSensorDifferences', html)
+            self.assertNotIn('function mountSensorScatter', html)
+            self.assertNotIn('sensor-scatter-parts', html)
+            self.assertNotIn('센서 산점도 Y축 최댓값', html)
+            self.assertNotIn('센서 공정 평균·공정 소요시간을 보고', html)
+            self.assertNotIn('선택구간에서 가져온 분석 대상', html)
+            self.assertNotIn('산점도와 박스플롯을 그래프별로', html)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires SpiderMonkey gjs')
     def test_export_keeps_seven_day_manual_query_and_parses(self):
@@ -30,8 +39,10 @@ class UIScriptSyntaxTests(unittest.TestCase):
         self.assertNotIn('id="exportRecent50"', exported)
         self.assertNotIn('exportRecentQuery', exported)
         self.assertNotIn('#view-overview .custom-range{display:none}', exported)
-        self.assertIn('if(!exportQueryStarted)return;', exported)
-        self.assertIn("if(!sd&&!ed){document.getElementById('resetFilter').click();return;}", exported)
+        self.assertIn('var OVERVIEW_QUERY_READY=false', exported)
+        self.assertNotIn('if(!exportQueryStarted)return;', exported)
+        self.assertIn('/api/overview/options', exported)
+        self.assertIn("async function applyOverviewPeriod(quiet)", exported)
         for script in re.findall(r'<script\b[^>]*>(.*?)</script>', exported, re.S | re.I):
             with tempfile.TemporaryDirectory() as folder:
                 check = Path(folder) / 'check.js'
@@ -72,7 +83,7 @@ if (esc('<sensor & "value">')!=='&lt;sensor &amp; &quot;value&quot;&gt;')
     def test_detail_basis_cancels_stale_totals_and_preserves_sensor_selection(self):
         source = (Path(__file__).resolve().parents[1] / 'src/app/static/index.html').read_text()
         begin = source.index('var DETAIL_SELECTION=null,')
-        end = source.index('async function initDetailScoreControls()', begin)
+        end = source.index('async function initDetailScoreControls(', begin)
         script = source[begin:end] + """
 var DETAIL_SCORE_SEQ=7;
 DETAIL_SELECTION={model:'m',steps:[1,26],sensors:['P1'],originalTotal:false};

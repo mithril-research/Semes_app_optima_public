@@ -23,7 +23,8 @@ _NAME_LISTS = {'sensor_cols', 'input_sensor_cols', 'io_cols', 'sensor_names',
                'feature_names', 'sensors', 'cols', 'recon_sensors', 'input_sensors',
                'rca_in_cols', 'rca_io_cols', 'trend_sensor_cols', 'valve_cols',
                'context_sensor_cols', 'auxiliary_sensor_cols', 'auxiliary_target_cols',
-               'target_sensor_names', 'active_control_sensor_names'}
+               'target_sensor_names', 'active_control_sensor_names', 'target_sensors',
+               'target_sensor_cols', 'sensor_order', 'target_sensor_order', 'summary_sensors'}
 _NAME_FIELDS = {'sensor', 'target_sensor', 'primary_sensor', 'sensor_name', 'left', 'right'}
 
 
@@ -71,7 +72,11 @@ def name(value):
 def normalize(value, field=None):
     """Translate metadata/labels, preserving arrays, values and insertion order."""
     if isinstance(value, dict):
-        return {redact_text(str(k)): normalize(v, str(k)) for k, v in value.items()}
+        if field == 'sensor_metrics':
+            return {stat: {name(sensor): normalize(steps) for sensor, steps in columns.items()}
+                    for stat, columns in value.items()}
+        sensor_keys = field in {'score_sensor_weights', 'resolved_sensor_weights', 'sensor_aliases', 'peaks'}
+        return {(name(k) if sensor_keys else redact_text(str(k))): normalize(v, str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         items = [name(v) if field in _NAME_LISTS and isinstance(v, str) else normalize(v, field)
                  for v in value]

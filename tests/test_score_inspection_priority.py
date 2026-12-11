@@ -1,11 +1,14 @@
 """Score reads remain available while inspection progress is active."""
 import ast
 from functools import wraps
+from contextlib import nullcontext
 from pathlib import Path
 import threading
 import unittest
 from unittest.mock import Mock
 from types import SimpleNamespace
+from src.app.inspection_control import InspectionControl
+from src.app.equipment_dashboard import equipment_id
 
 
 class HTTPException(Exception):
@@ -16,7 +19,7 @@ class HTTPException(Exception):
 class ScoreConcurrencyTests(unittest.TestCase):
     def setUp(self):
         tree = ast.parse(Path('src/app/server.py').read_text())
-        names = {'_track_inspection_request', 'api_scatter_step_scores'}
+        names = {'_inspection_response', '_track_inspection_request', 'api_scatter_step_scores'}
         nodes = [n for n in tree.body if getattr(n, 'name', '') in names]
         for node in nodes:
             node.decorator_list = []
@@ -24,9 +27,13 @@ class ScoreConcurrencyTests(unittest.TestCase):
         self.reader = Mock(return_value=None)
         self.ns = dict(STATE=self.state, STATE_LOCK=threading.Lock(),
                        HTTPException=HTTPException, wraps=wraps,
-                       ScatterStepScoresReq=object, _model_id=lambda: 'm',
+                       ScatterStepScoresReq=object, _model_id=lambda: 'm', _view_model_id=lambda:'m',
+                       _current_history_wafer_ids=lambda:{'w1','w2'}, _equipment_model_scope=lambda key:nullcontext(),
                        _history_for_current_model=lambda: [{'wafer_id': 'w1'}, {'wafer_id': 'w2'}],
                        re=__import__('re'), _load_archive=self.reader)
+        self.ns.update(equipment_id=equipment_id, _INSPECT_CONTEXT=threading.local(),
+                       INSPECTION_CONTROL=InspectionControl(),
+                       EQUIPMENT_REGISTRY=SimpleNamespace(load=lambda: {'default_equipment':'','slots':[]}))
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<concurrent scores>', 'exec'), self.ns)
         self.req = SimpleNamespace(model_id='m', steps=[1], sensors=['P1'], wafers=[
             SimpleNamespace(wid=w, date='2026-09-16') for w in ('w1', 'w2')])

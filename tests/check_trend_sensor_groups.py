@@ -9,7 +9,7 @@ args=parser.parse_args()
 s=(Path(__file__).resolve().parents[1]/'src/app/static/index.html').read_text()
 js=s[s.index('function recipeStepEnds('):s.index('function drawScatter(')]
 js+=s[s.index('function scSensorGroup('):s.index('function scSensorColors(')]
-js+=s[s.index('function mountTrendToggle('):s.index('function mountSensorScatter(')]
+js+=s[s.index('function mountTrendToggle('):s.index('function recipeStepEnds(')]
 setup=r'''
 var SC_SENSOR_VIEW_STATE={model:'fixture'};
 function esc(v){return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}

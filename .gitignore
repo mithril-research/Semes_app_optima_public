@@ -13,6 +13,7 @@ dist/
 리포트/
 train_jobs/
 storage.json
+src/equipment_dashboard.json
 앱_시작기록.txt
 앱_시작오류.txt
 앱_크래시.txt

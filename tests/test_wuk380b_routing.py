@@ -1,95 +1,118 @@
-"""Equipment-specific routing without starting the production server."""
-import ast
-import csv
-from pathlib import Path
-import re
-import tempfile
-import unittest
-from typing import Optional
-
-SOURCE = Path(__file__).resolve().parents[1] / 'src/app/server.py'
-NAMES = {'_is_wuk380b', '_chamber_cell_tag', '_chamber_from_token',
-         '_extract_chamber_from_log', '_chamber', '_match_chamber', '_chamber_mapping_stale'}
+"""PMCUNIT mapping follows registered equipment ID, including pooled file readers."""
+import datetime as dt
+import threading
+from types import SimpleNamespace
+import pytest
+from src.app import server as s
+from src.app.equipment_models import EquipmentEngineRouter
 
 
-class RoutingTest(unittest.TestCase):
-    def setUp(self):
-        tree = ast.parse(SOURCE.read_text())
-        tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
-        self.meta = {}
-        self.ns = dict(re=re, csv=csv, Path=Path, Optional=Optional, _WUK380B_OVERRIDE=False,
-                       _clean_recipe=lambda x: str(x or '').strip(" '\""),
-                       _file_meta=lambda _: self.meta)
-        exec(compile(tree, str(SOURCE), 'exec'), self.ns)
-
-    def test_mapping_and_other_equipment(self):
-        parse = self.ns['_chamber_from_token']
-        for dsv in range(1, 7):
-            self.assertEqual(parse(f'PMCUNIT{2*dsv}', '52__WUK380B_wafer'), f'dsv{dsv}')
-            for equipment in ['WUK370A', 'WUK380B2', 'WUK380BA', 'OTHER']:
-                self.assertEqual(parse(f'PMCUNIT{6+dsv}', equipment), f'dsv{dsv}')
-            self.assertEqual(parse(f'DSV{dsv}', 'wuk380b'), f'dsv{dsv}')
-        for invalid in [0, 1, 3, 5, 7, 9, 11, 14, 107, 112]:
-            self.assertIsNone(parse(f'PMCUNIT{invalid}', 'WUK380B'))
-        self.assertIsNone(parse('PMCUNIT107', 'OTHER'))
-
-    def test_physical_c2_is_authoritative(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for encoding in ['utf-8-sig', 'cp949', 'utf-16']:
-                for equipment, unit, expected in [('WUK380B', 4, 'dsv2'), ('WUK370A', 8, 'dsv2')]:
-                    path = Path(directory) / f'{equipment}_PMCUNIT12.log'
-                    path.write_text(f'헤더\nA\tB\tPMCUNIT{unit}\nA\tB\tPMCUNIT12\n', encoding=encoding)
-                    self.assertEqual(self.ns['_extract_chamber_from_log'](path), expected)
-
-    def test_stale_metadata_and_version(self):
-        self.meta.update(chamber='dsv2', chamber_cell='C2')
-        self.assertEqual(self.ns['_chamber']('WUK380B_PMCUNIT8'), 'dsv4')
-        self.assertEqual(self.ns['_chamber']('WUK370A_PMCUNIT8'), 'dsv2')
-        self.meta['chamber_cell'] = self.ns['_chamber_cell_tag']('WUK380B')
-        self.assertEqual(self.ns['_chamber']('WUK380B_PMCUNIT8'), 'dsv2')
-        self.assertEqual(self.ns['_chamber_cell_tag']('WUK370A'), 'C2')
-
-    def test_filter_aliases(self):
-        match = self.ns['_match_chamber']
-        self.assertTrue(match('dsv1', ['PMCUNIT2'], 'WUK380B'))
-        self.assertFalse(match('dsv1', ['PMCUNIT7'], 'WUK380B'))
-        self.assertTrue(match('dsv1', ['PMCUNIT7'], 'WUK370A'))
-        self.assertFalse(match('dsv1', ['PMCUNIT2'], 'WUK370A'))
-
-    def test_app_override_and_disable_invalidate_cached_mapping(self):
-        self.ns['_WUK380B_OVERRIDE'] = True
-        for number in range(1, 7):
-            self.assertEqual(self.ns['_chamber_from_token']('PMCUNIT%d' % (number * 2), 'OTHER'), 'dsv%d' % number)
-        self.assertTrue(self.ns['_match_chamber']('dsv1', ['PMCUNIT2'], 'OTHER'))
-        self.meta.update(chamber='dsv4', chamber_cell=self.ns['_chamber_cell_tag']('OTHER'))
-        self.assertEqual(self.ns['_chamber']('OTHER_PMCUNIT8'), 'dsv4')
-        self.ns['_WUK380B_OVERRIDE'] = False
-        self.assertTrue(self.ns['_chamber_mapping_stale']('OTHER_PMCUNIT8'))
-        self.assertEqual(self.ns['_chamber']('OTHER_PMCUNIT8'), 'dsv2')
-        self.assertEqual(self.ns['_chamber_from_token']('PMCUNIT8', 'WUK380B'), 'dsv4')
-
-    def test_setting_persists_and_legacy_path_save_preserves_it(self):
-        from typing import Dict
-        tree = ast.parse(SOURCE.read_text())
-        names = {'_load_app_config', '_save_app_config', '_set_chamber_paths'}
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-        startup = next(n for n in tree.body if isinstance(n, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == '_WUK380B_OVERRIDE' for t in n.targets))
-        with tempfile.TemporaryDirectory() as directory:
-            ns = dict(Dict=Dict, APP_CONFIG_FILE=Path(directory)/'app.json',
-                      CHAMBERS=['dsv1'], _path_store=lambda value:value,
-                      HTTPException=lambda code,message:RuntimeError(message))
-            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
-            ns['_set_chamber_paths']({'dsv1':'D:/logs'}, True)
-            self.assertTrue(ns['_load_app_config']()['wuk380b_mapping'])
-            ns['_set_chamber_paths']({'dsv1':'D:/new'})
-            exec(compile(ast.Module(body=[startup], type_ignores=[]), str(SOURCE), 'exec'), ns)
-            self.assertTrue(ns['_WUK380B_OVERRIDE'])
-            self.assertEqual(ns['_load_app_config']()['chamber_paths']['dsv1'], 'D:/new')
-            ns['_set_chamber_paths']({}, False)
-            exec(compile(ast.Module(body=[startup], type_ignores=[]), str(SOURCE), 'exec'), ns)
-            self.assertFalse(ns['_WUK380B_OVERRIDE'])
+@pytest.fixture
+def routing(monkeypatch,tmp_path):
+    router=EquipmentEngineRouter(s.Engine())
+    monkeypatch.setattr(s,'ENGINE',router)
+    monkeypatch.setattr(s,'AUTOPILOT_STATE',tmp_path/'autopilot.json')
+    monkeypatch.setattr(s,'_FILE_META',{})
+    monkeypatch.setattr(s,'_FILE_META_REVISION',[0])
+    monkeypatch.setattr(s,'_RECIPE_TAGS',{})
+    for name in ['_load_file_meta','_load_recipe_tags','_flush_file_meta','_flush_recipe_tags']:
+        monkeypatch.setattr(s,name,lambda:None)
+    s._INSPECT_CONTEXT.equipment_job=None;s._INSPECT_CONTEXT.auto=None
+    s._ABORT.clear();s._PAUSE.set()
+    yield router
+    s._INSPECT_CONTEXT.equipment_job=None;s._INSPECT_CONTEXT.auto=None
+    s._ABORT.clear();s._PAUSE.set()
 
 
-if __name__ == '__main__':
-    unittest.main()
+@pytest.mark.parametrize('equipment,units',[('WUK380B',[2,4,6,8,10,12]),('WUK370A',[7,8,9,10,11,12])])
+def test_all_six_chambers_use_registered_id(routing,equipment,units):
+    with routing.using_equipment(equipment):
+        for chamber,unit in enumerate(units,1):
+            assert s._chamber_from_log_cell('unrelated prefix '+str(unit))=='dsv'+str(chamber)
+            assert s._chamber_from_token('PMCUNIT'+str(unit))=='dsv'+str(chamber)
+            assert s._chamber_from_token('DSV'+str(chamber))=='dsv'+str(chamber)
+
+
+@pytest.mark.parametrize('encoding',['utf-8-sig','cp949','utf-16'])
+@pytest.mark.parametrize('equipment,filename,unit,expected',[
+    ('WUK380B','anonymous.log',4,'dsv2'),
+    ('WUK380B','WUK370A_PMCUNIT12.log',8,'dsv4'),
+    ('WUK370A','WUK380B_PMCUNIT12.log',8,'dsv2'),
+    ('WUK380B','WUK370A.log',7,None),
+    ('WUK370A','WUK380B.log',4,None)])
+def test_file_name_and_directory_do_not_select_mapping(routing,tmp_path,encoding,equipment,filename,unit,expected):
+    directory=tmp_path/('WUK370A' if equipment=='WUK380B' else 'WUK380B');directory.mkdir()
+    path=directory/filename
+    path.write_text('헤더\nA\tB\tanything '+str(unit)+'\nA\tB\tPMCUNIT12\n',encoding=encoding)
+    with routing.using_equipment(equipment):
+        assert s._extract_chamber_from_log(path)==expected
+
+
+def test_case_normalization_and_no_legacy_override(routing,monkeypatch):
+    monkeypatch.setattr(s,'_load_app_config',lambda:{'wuk380b_mapping':True})
+    assert s._is_wuk380b(' wuk380b ')
+    for name in ['WUK380B2','WUK380BA','OTHER','52__WUK380B_wafer','']:
+        assert not s._is_wuk380b(name)
+    with routing.using_equipment('OTHER'):
+        assert s._chamber_from_log_cell('08')=='dsv2'
+    with routing.using_equipment('WUK380B'):
+        assert s._chamber_from_log_cell('08')=='dsv4'
+        for invalid in ['107','0008','unit8 more text','99','7']:
+            assert s._chamber_from_log_cell(invalid) is None
+
+
+def test_filter_and_filename_physical_unit_alias_use_current_id(routing):
+    with routing.using_equipment('WUK380B'):
+        assert s._match_chamber('dsv1',['PMCUNIT2'])
+        assert not s._match_chamber('dsv1',['PMCUNIT7'])
+        assert s._chamber('OTHER_PMCUNIT8')=='dsv4'
+    with routing.using_equipment('OTHER'):
+        assert s._match_chamber('dsv1',['PMCUNIT7'])
+        assert not s._match_chamber('dsv1',['PMCUNIT2'])
+        assert s._chamber('WUK380B_PMCUNIT8')=='dsv2'
+
+
+@pytest.mark.parametrize('pipeline',['convert','direct'])
+def test_parallel_readers_capture_id_and_refresh_old_cache(routing,tmp_path,monkeypatch,pipeline):
+    monkeypatch.setenv('IO_LOAD_WORKERS','2')
+    monkeypatch.setattr(s,'_extract_end_dt_from_file',lambda path:dt.datetime(2026,12,9,12))
+    files=[]
+    for i in range(2):
+        file=tmp_path/('WUK370A_wafer'+str(i)+'.log');file.write_text('header\nx\ty\tPMCUNIT8\n');files.append(file)
+    for equipment,expected in [('WUK380B','dsv4'),('WUK370A','dsv2')]:
+        with routing.using_equipment(equipment):
+            if pipeline=='convert':s._convert_logs_in(tmp_path)
+            else:s._tag_data_files_direct(files)
+            for file in files:
+                assert s._FILE_META[file.stem]['chamber']==expected
+                assert s._FILE_META[file.stem]['chamber_cell']==s._chamber_cell_tag(file.stem)
+            assert s._chamber_cell_tag('WUK380B-file')==s._chamber_cell_tag('OTHER-file')
+    with routing.using_equipment('WUK380B'):
+        assert s._chamber_mapping_stale(files[0].stem)
+
+
+def test_concurrent_equipment_reads_do_not_share_mapping(routing,tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    path=tmp_path/'WUK380B_PMCUNIT12.log';path.write_text('header\nx\ty\tPMCUNIT8\n')
+    def read(equipment):
+        with routing.using_equipment(equipment):return s._extract_chamber_from_log(path)
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        values=list(workers.map(read,['WUK380B','WUK370A']*10))
+    assert values==['dsv4','dsv2']*10
+
+
+def test_history_keeps_recorded_chamber_and_old_source_cache_is_stale(routing):
+    s._FILE_META['old']={'chamber':'dsv2','chamber_cell':'C2:tail2:WUK380B-even-v1'}
+    with routing.using_equipment('WUK380B'):
+        assert s._chamber_mapping_stale('old')
+        assert s._chamber_key({'wafer_id':'WUK380B_PMCUNIT8','equipment':'WUK370A','chamber':'DSV2'})=='dsv2'
+    with routing.using_equipment('WUK370A'):
+        assert s._chamber_key({'wafer_id':'OTHER_PMCUNIT8','equipment':'WUK380B'})=='dsv4'
+
+
+def test_automatic_inspection_refreshes_old_mapping_before_reusing_history(routing,monkeypatch):
+    auto=s.AutoPilot()
+    monkeypatch.setattr(s,'_chamber_mapping_stale',lambda stem:True)
+    with routing.using_equipment('WUK380B'):
+        auto.mark_processed(['wafer'])
+        assert not auto._is_processed('wafer')

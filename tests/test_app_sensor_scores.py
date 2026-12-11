@@ -77,7 +77,7 @@ async function run(){for(var c of CASES){
  var max=await window.fetch('/api/scatter/sensors-max',{method:'POST',body:JSON.stringify(req)}).then(r=>r.json());
  Object.keys(c.maximum).forEach(s=>{if(Math.abs(max.wafers[0].scores[s]-c.maximum[s])>1e-10)throw Error('max parity');});
  var sel={steps:c.steps||[1,2],sensors:c.sensors||['T1','P1']};
- var detail=await window.fetch('/api/archive/2026-09-08/w/sensors-app-score?selection='+encodeURIComponent(JSON.stringify(sel))).then(r=>r.json());
+ var detail=await window.fetch('/api/archive/2026-09-08/w/sensors-app-score?basis=diagnostic&selection='+encodeURIComponent(JSON.stringify(sel))).then(r=>r.json());
  detail.sensors.forEach(s=>{if(Math.abs(s.ratio-c.sigma[s.sensor])>1e-10)throw Error('detail sigma changed');});
  if(Math.abs(detail.total_ratio-c.total)>1e-10)throw Error('wafer total changed');
 }}
@@ -99,13 +99,11 @@ run().then(()=>loop.quit(),e=>{printerr(e.stack);imports.system.exit(1);});loop.
             wafers.append(dict(wafer_id=wid,date='2026-09-08',ts='2026-09-08T12:0%d:00'%i,
                                chamber='dsv1',recipe='x',lot='lot-a',ratio=99.,score=99.))
             if i < 2:
-                export.add('2026-09-08/'+wid,self.root,levels[i],[1,2],['T1','P1'])
+                export.add('2026-09-08/'+wid,self.root,levels[i],[1,2],['T1','P1'],record=dict(sensor_cols=['T1','P1'],tcn_score_settings={'score_norm':'none','score_agg_enabled':False},score_components={'tcn':{'score':float(levels[i].sum()),'threshold':10.}}))
         cases = []
         for steps in ([1],[2],[1,2]):
             for sensors in (['T1'],['P1'],['T1','P1']):
-                ratios = [sensor_scores(self.root,level,[1,2],['T1','P1'],
-                                        selected_steps=steps,selected_sensors=sensors)['total_ratio']
-                          for level in levels]
+                ratios = [sum(level[st-1,['T1','P1'].index(sensor)] for st in steps for sensor in sensors)/10. for level in levels]
                 for include_first in (True,False):
                     selected = ratios if include_first else ratios[1:]
                     cases.append(dict(steps=steps,sensors=sensors,include_first=include_first,
@@ -168,7 +166,7 @@ window.fetch('/api/dispersion?range=all&scale=day&include_first=0')
         rule = dict(version=2,rules=[dict(pattern='BAD.log',threshold_multiplier=1.02),dict(pattern='SECOND.log',threshold_multiplier=1.15),dict(pattern='DEFAULT.log')])
         for wid, source in [('yes', r'C:\logs\BAD.log'), ('no', '/BAD.log/normal.log'), ('second','/SECOND.log'), ('default','/DEFAULT.log')]:
             export.add('2026-09-08/'+wid, self.root, [[30,40],[50,60]], [1,2], ['T1','P1'],
-                       record=dict(wafer_id=wid, source_path=source), override=rule)
+                       record=dict(wafer_id=wid,source_path=source,score_overridden=wid!='no',tcn_score_settings={'score_norm':'none','score_agg_enabled':False},score_components={'tcn':{'score':{'yes':102.,'second':115.,'default':101.,'no':180.}[wid],'threshold':100.}}), override=rule)
         self.assertEqual(export.wafers['2026-09-08/yes']['override_ratio'], 1.02)
         self.assertNotIn('override_ratio', export.wafers['2026-09-08/no'])
         mock = (_MOCK_TMPL.replace('__WAFERS__','[]').replace('__DETAIL__','{}')
@@ -180,11 +178,13 @@ async function run(){for(var steps of [[1],[2],[1,2]])for(var sensors of [['T1']
  var selection={steps:steps,sensors:sensors};
  var request={model_id:'m',steps:steps,sensors:sensors,wafers:[{date:'2026-09-08',wid:'yes'},{date:'2026-09-08',wid:'no'}]};
  var scatter=await window.fetch('/api/scatter/steps',{method:'POST',body:JSON.stringify(request)}).then(r=>r.json());
- if(scatter.wafers[0].ratio!==1.02||scatter.wafers[1].ratio===1.02)throw Error('scatter override');
- if(JSON.stringify(scatter.wafers[0].scores)!==JSON.stringify(scatter.wafers[1].scores))throw Error('sensor scores changed');
+ var full=steps.length===2&&sensors.length===2;
+ if(full){if(scatter.wafers[0].ratio!==1.02)throw Error('stored full override');}
+ else if(scatter.wafers[0].ratio!==null)throw Error('forced partial must be unavailable');
+ if(scatter.wafers[1].ratio===null)throw Error('additive nonforced selection unavailable');
  var detail=await window.fetch('/api/archive/2026-09-08/yes/sensors-app-score?selection='+encodeURIComponent(JSON.stringify(selection))).then(r=>r.json());
- if(detail.total_ratio!==1.02||!detail.score_overridden||detail.selected_ratio_before_override===1.02)throw Error('detail override');
- for(var pair of [['second',1.15],['default',1.01]]){var extra=await window.fetch('/api/archive/2026-09-08/'+pair[0]+'/sensors-app-score?selection='+encodeURIComponent(JSON.stringify(selection))).then(r=>r.json());if(extra.total_ratio!==pair[1])throw Error('per wafer multiplier');}
+ if(full?detail.total_ratio!==1.02:detail.available)throw Error('detail archived force semantics');
+ for(var pair of [['second',1.15],['default',1.01]]){var extra=await window.fetch('/api/archive/2026-09-08/'+pair[0]+'/sensors-app-score?selection='+encodeURIComponent(JSON.stringify(selection))).then(r=>r.json());if(full?extra.total_ratio!==pair[1]:extra.available)throw Error('per wafer stored override');}
 }}
 run().then(()=>loop.quit(),e=>{printerr(e.stack);imports.system.exit(1);});loop.run();
 """

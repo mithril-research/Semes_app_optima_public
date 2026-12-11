@@ -90,6 +90,7 @@ def original_grid_spike_scores(
     baseline_offsets: np.ndarray | None = None,
     transient_mask: np.ndarray | None = None,
     event_durations_seconds: np.ndarray | None = None,
+    min_raw_deviation: float = 0.0,
 ) -> OriginalGridSpikeScores:
     """Score short spikes before ProcessStep interpolation can dilute them.
 
@@ -100,6 +101,9 @@ def original_grid_spike_scores(
     """
     if int(top_k) < 1:
         raise ValueError("top_k는 1 이상이어야 합니다.")
+    min_raw_deviation = float(min_raw_deviation)
+    if not np.isfinite(min_raw_deviation) or min_raw_deviation < 0:
+        raise ValueError("min_raw_deviation은 유한한 0 이상 값이어야 합니다")
     x_scaled = np.asarray(x_scaled, dtype=np.float32)
     process_steps = np.asarray(process_steps, dtype=np.int64)
     golden = np.asarray(model_golden_scaled, dtype=np.float32)
@@ -172,6 +176,8 @@ def original_grid_spike_scores(
             1e-6,
         )
         cells = np.abs(signed_cells)
+        if min_raw_deviation > 0:
+            cells = np.where(np.abs(centered_residual) <= min_raw_deviation, 0.0, cells)
         if transient_mask is not None:
             cells = np.where(transient_mask[original_indices], cells, 0.0)
         n_top = min(int(top_k), n_original)
@@ -189,7 +195,7 @@ def original_grid_spike_scores(
         aligned_index_rows.append(peak_aligned.astype(np.int64))
         peak_score_rows.append(cells[peak_local, feature_indices].astype(np.float32))
         peak_raw_deviation_rows.append(
-            centered_residual[peak_local, feature_indices].astype(np.float32)
+            np.where(cells[peak_local, feature_indices] > 0, centered_residual[peak_local, feature_indices], 0.0).astype(np.float32)
         )
         if event_durations_seconds is None:
             peak_duration_rows.append(np.zeros(cells.shape[1], dtype=np.float32))

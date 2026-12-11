@@ -153,10 +153,14 @@ class OverrideTests(unittest.TestCase):
 
     def server(self):
         from src.app import integrated_scores as ISCORE
+        from src.app.equipment_dashboard import row_equipment
+        from src.app.equipment_models import EquipmentEngineRouter
         engine = SimpleNamespace(wafer_score_override=RULE, ready=True, threshold=4.264,
                                  thresholds={}, using=lambda e: nullcontext())
         bands = dict(warn=1.2, crit=1.5)
         ns = dict(Dict=Dict, List=List, np=np, math=math, ENGINE=engine, STATE={}, ISCORE=ISCORE,
+                  row_equipment=row_equipment,EquipmentEngineRouter=EquipmentEngineRouter,time=time,
+                  _PREDICTIONS_LOCK=threading.Lock(),
                   AUDIT_FIELDS=AUDIT_FIELDS, effective_wafer_score=effective_wafer_score,
                   _recipe_threshold=lambda wid: ('29a', 4.264),
                   _recipe_base_decision=lambda wid: ('29a', 2.132, 4.264),
@@ -199,7 +203,7 @@ class OverrideTests(unittest.TestCase):
             def save(item, timeout):
                 path, data = item
                 np.savez_compressed(path, **data)
-            ns['ENGINE'].model = SimpleNamespace(sensor_cols=['T1', 'P1'])
+            ns['ENGINE'].model = SimpleNamespace(sensor_cols=['T1', 'P1'],cfg=SimpleNamespace(),score_norm='none')
             ns.update(Path=Path, csv=csv, json=json, time=time, traceback=traceback,
                       RX=SimpleNamespace(_compute=lambda *a: (arrays, arrays*.5, arrays)),
                       _valve_open_map=lambda rec: ({}, 2),
@@ -208,7 +212,7 @@ class OverrideTests(unittest.TestCase):
                       _archive_queue=lambda: SimpleNamespace(put=save), ARCHIVE_DIR=root,
                       _HIST_IDX=dict(built=False), _HIST_LOCK=threading.Lock(),
                       _natkey=lambda w:w, _score_thr_for=lambda rc:None)
-            functions('src/app/server.py', {'_archive_wafer','_hist_index_ensure','_write_predictions_csv'},ns)
+            functions('src/app/server.py', {'_archive_wafer','_archive_history_row','_hist_index_ensure','_write_predictions_csv'},ns)
             ns['_archive_wafer'](rec,result)
             with np.load(day/'w.npz',allow_pickle=False) as archive:
                 np.testing.assert_array_equal(archive['app_score_level'],arrays)
@@ -216,6 +220,7 @@ class OverrideTests(unittest.TestCase):
                 meta=json.loads(bytes(archive['meta_json']).decode())
             self.assertEqual(meta['effective_score_raw'],4.264*1.01)
             self.assertEqual(meta['model_score_raw'],3.25)
+            self.assertEqual(meta['tcn_score_settings']['score_norm'],'none')
             ns['_hist_index_ensure']()
             restored=list(ns['_HIST_IDX']['rows'].values())
             self.assertEqual(len(restored),1)

@@ -188,3 +188,42 @@ DSV1 실린더 임계값 점검 (2026-11-03 16:51 메일)
 - 재조회는 저장된 상태를 보존합니다. 기존 available:false 결과는 원본 재검사가 필요합니다.
 - 진단 도구에서 임계값 0은 정상 계약으로 인정합니다. 음수/비유한 임계값과
   0 이하 residual scale은 계속 오류입니다. 모델 파일은 수정하지 않습니다.
+
+
+2026-11-13: StepTime v0.4.0 / InceptionTime-Golden v0.23.0 호환
+- 참조: StepTime-IsolationForest d479699, InceptionTime-Golden 65da98e.
+- StepTime analysis_unit은 그룹 설정 우선, 최상위 설정 차순, 미지정은 process_step.
+  process_step의 기존 step_details/추론은 유지합니다.
+- process_stage는 원본 정수 ProcessStep과 밸브 IO를 sensor_differences의 동일 v2 판별기에
+  전달합니다. 원본 일치 샘플 최소 1개, 불일치 최대 5개이며 보간값은 사용하지 않습니다.
+  레시피는 모델 그룹 선택에만 사용하고 경계는 웨이퍼마다 다시 판별합니다.
+- manual_inclusive_ranges는 모델에 저장된 manual_ranges 네 범위를 사용합니다.
+  양 끝을 포함한 모든 스텝이 순서대로 존재하고 실제 양수 스텝 전체를 덮어야 합니다.
+  화면의 사용자 단계 선택은 저장된 모델 정의나 점수를 바꾸지 않습니다.
+- 모델 그룹의 stages 순서대로 네 시간을 합산하여 추론/중앙값/IQR/기여도를 계산합니다.
+  경계 판별 실패는 StepTime만 unavailable 처리하며 다른 구성요소는 계속 계산합니다.
+  stage_details와 stage_definition_version=2, 실제 스텝/범위, 원점수, 임계값,
+  raw ratio, 정규화/모델 digest를 검사 당시 결과에 저장합니다.
+- 상세 화면은 저장된 analysis_unit만 보고 스텝 막대 또는 가압·대기·공정·배출 막대를
+  표시합니다. 실제와 회색 정상 중앙값, IQR, 포함 스텝/기여도 툴팁을 함께 표시합니다.
+  과거 형식/상세를 현재 모델로 바꾸거나 요약에서 재구성하지 않습니다.
+  산점도 summary는 stage_details를 제외하고 analysis_unit을 유지합니다.
+- 실린더의 spike_min_raw_deviation은 그룹 메타데이터를 읽으며 미지정은 0.0입니다.
+  v0.23.0의 새 학습 기본값은 0.15이며 앱에서 임계값/정규화를 재학습하지 않습니다.
+  음수/NaN/inf는 설정 오류입니다. 잔차 중심/지속 오프셋 제거 후 하한 이하 셀을 0으로
+  만들고 transient mask와 top-K를 적용합니다. duration_classified 양쪽 경로에 적용합니다.
+  shape/지속 offset은 하한으로 직접 필터링하지 않습니다. 0점 peak의 raw deviation도
+  0으로 저장합니다. 과거 NPZ의 점수/상세는 그대로 유지합니다.
+- analysis_unit/단계 정의/stages 및 spike_min_raw_deviation은 JSON 내용 해시에 포함됩니다.
+
+
+2026-11-13 정정: StepTime-IsolationForest v0.4.2 33ef7c6
+- 위 v0.4.0 설명의 추가 400xxxx 검사 요구는 정정되었습니다.
+- 공정 단계 분석과 StepTime 단계 추론 모두 PHASE_VALVES의 필수 12개만 확인합니다.
+  4000099, 9000015-9000018 및 개별 4000105~4000108 등 다른 채널은 무시합니다.
+- 필수 IO 누락/중복/비유한/음수와 경계 규칙, 불일치 최대 5개는 유지합니다.
+  경계 실패 시 방해 밸브 진단에도 필수 12개만 포함합니다.
+- process_stage_definition.valve_scope=required_valves_only를 확인합니다.
+  필드 없는 기존 모델도 정정된 범위로 계산하며 지원하지 않는 명시 범위는 오류 처리합니다.
+- process_step, 당시 저장 결과 우선 표시, 실린더 spike 하한은 유지합니다.
+- 공정 단계 조회 revision과 보관 요약 캐시에 확인 범위를 포함합니다.

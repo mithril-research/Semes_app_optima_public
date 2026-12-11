@@ -144,6 +144,7 @@ def test_server_result_keeps_unrounded_tcn_component(tmp_path):
     node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_result_for")
     node.decorator_list=[]
     ns=dict(Dict=dict,np=np,math=math,ISCORE=scoring,AUDIT_FIELDS=AUDIT_FIELDS,_WRITABLE=tmp_path,
+        ENGINE=SimpleNamespace(model=SimpleNamespace()),
         _assess=lambda rec:{"score":.123456789,"n_flag_sensor":0},
         _score_view=lambda *a:{"score":.99,"threshold":1,"recipe":"29a","verdict":"OK",
                 "effective_score_raw":.123456789,"score_raw":.123,"threshold_raw":.124},
@@ -282,7 +283,7 @@ def test_archive_endpoint_uses_same_contract_check(tmp_path):
     meta={"chamber":"DSV2","ratio_thr":.5,"score_components":{"cylinder":{
         "available":True,"ratio":2,"artifact_digest":"old"}}}
     ns=dict(ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{},_auxiliary_config=lambda:{},
-            _load_archive=lambda *args:{"meta":meta})
+            _load_archive_meta=lambda *args:meta)
     exec(compile(ast.Module(body=[node],type_ignores=[]),"<archive>", "exec"),ns)
     response=ns["api_archive_score_components"]("2026-11-03","wafer")
     assert response["cylinder"]["available"] and response["integrated"]["ratio"]==2

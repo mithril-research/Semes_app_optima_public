@@ -1,0 +1,32 @@
+OPTIMA shared overview history preparation (2026-12-09)
+
+Concurrent chamber requests with identical equipment, period, recipe and
+chamber selection share raw model membership, selection filtering, date
+bounds and chamber grouping. API requests remain chamber-specific so
+selection/removal and existing browser caches still behave independently.
+Wafer score restoration/normalization remains per chamber.
+
+An input cache belongs to the current history snapshot. Its key includes
+equipment/model scope and configuration signatures. A striped lock prevents
+duplicate preparation for simultaneous matching requests. Entries expire
+after 2 seconds, with at most 4 entries and 16 MiB additional containers per
+snapshot. Oversized entries are not cached. History generation changes use
+a new snapshot. Configuration/model changes cannot reuse previous keys.
+
+Records are borrowed from history, not copied. Memory accounting includes
+the new row-reference lists, chamber groups and bounds, rather than walking
+and re-counting existing nested score dictionaries. Released snapshots also
+release their input caches. No new persistent database or background job.
+
+Validation: 164 focused regression cases, 21 browser cache checks.
+New coverage: six simultaneous chamber calls use one history preparation;
+generation/config/model/TTL invalidation; equipment/period isolation;
+failure retry; borrowed-row identity and byte-budget rejection.
+Existing baseline equivalence covers 60 range/unit/score combinations.
+
+Synthetic CPU benchmark versus ecba2f8: 4,000 wafers over 200 days,
+selected day = 20 wafers, six chamber calls. History calls 6 -> 1;
+returned raw memberships 24,000 -> 4,000. Restored scores remain 20.
+Three-run cold aggregation median 0.0197s -> 0.0135s (about 32% less).
+Metadata/artifact discovery is stubbed; HTTP, disks, browser and inference
+are excluded. This is not an operating-server end-to-end speed guarantee.

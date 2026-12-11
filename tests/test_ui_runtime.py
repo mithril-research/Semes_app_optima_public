@@ -178,7 +178,7 @@ class CacheTests(unittest.TestCase):
         return messages
 
     def test_html_and_api_responses_are_not_stored(self):
-        for path in ("/", "/static/index.html", "/static/full_analysis.js", "/api/ping-app", "/api/status"):
+        for path in ("/", "/static/index.html", "/static/full_analysis.js", "/static/equipment_dashboard.css", "/api/ping-app", "/api/status"):
             for status in (200, 304, 404):
                 with self.subTest(path=path, status=status):
                     result = self.response(path, status)

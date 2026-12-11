@@ -78,8 +78,8 @@ _SERVER_ERR: list = []                                   # 서버 스레드에�
 
 def start_server(port: int):
     import uvicorn
-    from src.app.server import app
-    cfg = uvicorn.Config(app, host="127.0.0.1", port=port,
+    from src.app.startup_host import StartupHost
+    cfg = uvicorn.Config(StartupHost(), host="127.0.0.1", port=port,
                          log_level="warning", access_log=False)
     server = uvicorn.Server(cfg)
 
@@ -212,17 +212,11 @@ def _force_chromium_if_bundled(webview, runtime_dir):
 
 def main():
     # 콘솔 없는(windowed) exe 에선 stdout/stderr 가 None → print 가 죽는다.
-    # 서버의 파일 로거를 가장 먼저 켜서 모든 로그를 로그\app_<날짜>.log 로 보낸다.
     _step(f"시작 — exe={sys.executable}")
-    try:
-        from src.app.server import _setup_logging
-        _step("server 모듈 로드 완료")
-        _setup_logging()
-        _step("파일 로거 시작")
-    except Exception:                                    # noqa: BLE001
-        if getattr(sys, "stdout", None) is None:         # 최소 안전장치
-            import io as _io
-            sys.stdout = sys.stderr = _io.StringIO()
+    if sys.stdout is None or sys.stderr is None:
+        import io as _io
+        sys.stdout = sys.stdout or _io.StringIO()
+        sys.stderr = sys.stderr or _io.StringIO()
     print(f"{APP_TITLE} — 준비 중입니다. 잠시만 기다려 주세요…", flush=True)
 
     rt = _find_webview2_runtime()
@@ -249,8 +243,8 @@ def main():
     else:
         _step(f"포트 {port} 확보 — 서버 기동")
         start_server(port)
-    print("  엔진 로딩 중… (torch/모델)", flush=True)
-    if not _wait_ready(base + "/api/status"):
+    print("  서버 준비 중… 모델은 설정에서 직접 적용해 주세요.", flush=True)
+    if not _wait_ready(base + "/api/ping-app"):
         if _SERVER_ERR:                                  # 원인을 알고 있으면 그대로 보여준다
             _boot_failed(RuntimeError("내부 서버 기동 실패\n\n" + _SERVER_ERR[0][-1500:]))
         else:

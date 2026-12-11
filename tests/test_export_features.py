@@ -59,7 +59,7 @@ class ExportFeaturesTests(unittest.TestCase):
         ns = dict(Dict=dict, dt=dt, re=re, json=json, STATIC=Path('src/app/static'),
                   ENGINE=SimpleNamespace(load=lambda: None),
                   api_scatter=lambda **kw: {'points': [{'wafer_id': 'w1', 'ts': '2026-09-28T12:00:00'}]},
-                  _lot_of=lambda w: 'lot', _model_id=lambda: 'model', _today=lambda: '2026-09-28',
+                  _lot_of=lambda w: 'lot', _model_id=lambda: 'model', _view_model_id=lambda:'model', _require_applied_model=lambda:None, _today=lambda: '2026-09-28',
                   _history_for_current_model=lambda: [], _display_rule=lambda: {},
                   _load_archive=Mock(side_effect=AssertionError('must not load archives')),
                   api_scatter_sensors=Mock(side_effect=AssertionError('must not compute scores')))
@@ -85,7 +85,7 @@ class ExportFeaturesTests(unittest.TestCase):
         ns = dict(Dict=dict, dt=dt, re=re, json=json, STATIC=Path('src/app/static'),
                   ENGINE=SimpleNamespace(load=lambda: None),
                   api_scatter=lambda **kw: {'points': [{'wafer_id': 'w1', 'ts': '2026-09-28T12:00:00'}]},
-                  _lot_of=lambda w: 'lot', _model_id=lambda: 'model', _today=lambda: '2026-09-28',
+                  _lot_of=lambda w: 'lot', _model_id=lambda: 'model', _view_model_id=lambda:'model', _require_applied_model=lambda:None, _today=lambda: '2026-09-28',
                   _history_for_current_model=lambda: [], _display_rule=lambda: {},
                   _load_archive=Mock(return_value=archive),
                   _trend_summary=Mock(return_value=None),
@@ -100,12 +100,23 @@ class ExportFeaturesTests(unittest.TestCase):
                 ns['api_export_html'](include_scores=False, include_detail=False, include_trends=False,
                     include_differences=differences, include_equipment=equipment, include_recipe=recipe)
                 cfg = build.call_args.args[3]
-            self.assertEqual(bool(cfg['step_times']), recipe)
+            self.assertEqual(bool(cfg['step_times']), differences or equipment or recipe)
             self.assertEqual(bool(cfg['sensor_differences']), differences or equipment)
             if differences or equipment:
                 row = cfg['sensor_differences']['2026-09-28/w1']
                 self.assertEqual(bool(row['series']), differences)
                 self.assertEqual(bool(row['sensor_series']), differences or equipment)
+        with patch('src.app.export_html.build_export_html', return_value='snapshot') as build:
+            ns['api_export_html'](include_scores=False, include_detail=False, include_trends=False,
+                include_differences=True, include_equipment=False, include_recipe=False,
+                trend_metrics='mean', trend_pairs='[["P_test","T_test"]]')
+            paired_cfg = build.call_args.args[3]
+        pair = next(v for v in paired_cfg['sensor_differences']['2026-09-28/w1']['series']
+                    if v['left'] == 'P_test' and v['right'] == 'T_test')
+        self.assertEqual(pair['export_step_stats']['1']['mean'], -10.)
+        self.assertEqual(pair['export_step_stats']['1']['count'], 1)
+        self.assertIn('std', pair['export_step_stats']['1'])
+        self.assertTrue(paired_cfg['step_times'])
         for trends in (False, True):
             with patch('src.app.export_html.build_export_html', return_value='snapshot') as build:
                 ns['api_export_html'](include_scores=False, include_detail=False,

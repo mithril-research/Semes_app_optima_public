@@ -1,5 +1,6 @@
 """Reinspection must replace stale display projections without changing row count."""
 import copy
+import time
 import threading
 from src.app import integrated_scores as scoring
 from test_score_normalization import contract
@@ -8,6 +9,9 @@ import test_wafer_score_override as helpers
 
 def history_namespace():
     ns = helpers.OverrideTests().server()
+    from src.app.equipment_models import EquipmentEngineRouter
+    from src.app.equipment_dashboard import row_equipment
+    ns.update(time=time,EquipmentEngineRouter=EquipmentEngineRouter,row_equipment=row_equipment,_view_model_id=lambda:ns['_model_id']())
     ns.update(_HIST_IDX=dict(built=True, rows={}, by_stem={}, sorted=None),
               _HIST_LOCK=threading.RLock(), _hist_index_ensure=lambda: None,
               _SCATTER_CACHE=dict(sig='old', map={'old': True}), _AGG_CACHE={},

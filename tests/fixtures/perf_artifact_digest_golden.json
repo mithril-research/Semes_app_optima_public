@@ -1,0 +1,14 @@
+{
+  "False": {
+    "canonical": "785679a33d6076cf57b1758903675fac074ce3f976f0c5821a835d00206a3061",
+    "canonical_v2": "d4726384d7d619790a6f00d70fb0dc1929e35612274ecfca2751e105a7afa170",
+    "posix": "75e29e41340729854c24ac1f00d041cae06668cdc75b7448fad0dbc1f62083d3",
+    "windows": "75e29e41340729854c24ac1f00d041cae06668cdc75b7448fad0dbc1f62083d3"
+  },
+  "True": {
+    "canonical": "fea26fbf830774204ba06f75c9e6dacb6de64451477a3c64d08daa0c9586e024",
+    "canonical_v2": "ad2d2bed7adad3b23ba6dab31c7f653e745a687d20f713ed67f7bc67dfc7076c",
+    "posix": "09f03877c7b248d6923f605378b48b1271a8bc18908828b1e85e727b6fdaf32b",
+    "windows": "7c9ffdb8547cfdaa5ceab975104cd280c9daa9870deb476da8f4c49fb7765ccc"
+  }
+}

@@ -11,8 +11,48 @@
 import base64
 import hashlib
 import json
+import re
 from pathlib import Path
 from src import sensor_names as SN
+
+
+EXPORT_TABS = ('overview', 'full-analysis', 'detail', 'manual', 'search')
+
+
+def normalize_export_tabs(value):
+    """None retains old export API behavior; explicit selection cannot be empty."""
+    if value is None:
+        return None
+    values = value.split(',') if isinstance(value, str) else value
+    if not isinstance(values, (list, tuple)) or not values or any(not isinstance(v, str) or v not in EXPORT_TABS for v in values):
+        raise ValueError('내보낼 탭을 하나 이상 선택하세요. 지원하지 않는 탭은 포함할 수 없습니다.')
+    return [name for name in EXPORT_TABS if name in values]
+
+
+def export_tab_features(tabs, scores=True, differences=True):
+    phase = 'full-analysis' in tabs
+    detail = 'detail' in tabs
+    return dict(scores=bool(('overview' in tabs and scores) or detail), detail=detail,
+                trends=phase, equipment=phase, recipe=phase, differences=bool(phase and differences))
+
+
+def _configure_export_tabs(html, tabs):
+    """Keep shared templates available to helpers while exposing only selected tabs."""
+    if tabs is None:
+        return html
+    def view(match):
+        tag = match.group(0)
+        name = re.search(r'\bid="view-([^\"]+)"', tag).group(1)
+        def classes(found):
+            values = [v for v in found.group(1).split() if v != 'active']
+            if name == tabs[0]: values.append('active')
+            return 'class="' + ' '.join(values) + '"'
+        tag = re.sub(r'\bclass="([^\"]*)"', classes, tag, count=1)
+        if name not in tabs:
+            tag = tag[:-1] + ' data-export-excluded="true">'
+        return tag
+    html = re.sub(r'<div\b[^>]*\bid="view-[^\"]+"[^>]*>', view, html)
+    return html.replace('</head>', '<style>[data-export-excluded="true"]{display:none!important}</style></head>', 1)
 
 # 대시보드 계산 + 상세/설정 라우팅 mock. WAFERS/DETAIL/CFG 는 아래에서 JSON 으로 주입.
 _MOCK_TMPL = r"""
@@ -23,6 +63,9 @@ _MOCK_TMPL = r"""
   var WAFERS = __WAFERS__;
   var DETAIL = __DETAIL__;   // {"date/wid": {meta, wseries, sensorsAll, sensorSeries:{j:...}, z:[[..]], cols:[..]}}
   var CFG = __CFG__;
+  window.SEMES_EXPORT_TABS = CFG.export_tabs || null;
+  try{if(CFG.favorite_overrides)localStorage.setItem('semes-full-analysis-sensor-favorites-v1:'+JSON.stringify(CFG.model_id||''),JSON.stringify(CFG.favorite_overrides));}catch(e){}
+
   window.SEMES_CUSTOM_PHASE_SCOPE = CFG.ui_build_scope || 'offline-unversioned';
   window.SEMES_TREND_EXPORT = CFG.trend_export || null;
   window.SEMES_EXPORT_FEATURES = CFG.export_features || {scores:true,trends:true,detail:true};
@@ -356,7 +399,7 @@ _MOCK_TMPL = r"""
   __applyRule();                                           // 초기 1회(스냅샷 등급과 동일해야 정상)
 
   var OFF=CFG.offline_scores||{models:{},wafers:{}};
-  function selectedScore(key,selection,sensorBasis){
+  function diagnosticScore(key,selection,sensorBasis){
     var w=OFF.wafers[key],m=w&&OFF.models[w.model];
     var fail=function(note){return {available:false,sensors:[],note:note,applied_selection:selection};};
     if(!w||!m)return fail((w&&w.missing)||'내보낸 점수 자료 없음');
@@ -366,7 +409,7 @@ _MOCK_TMPL = r"""
     function stats(indices){var value=0,mean=0,variance=0;
       indices.forEach(function(i){value+=w.matrix[i];mean+=m.mean[i];});
       m.factor.forEach(function(row){var sum=0;indices.forEach(function(i){sum+=row[i];});variance+=sum*sum;});
-      var std=Math.sqrt(Math.max(0,variance)),limit=mean+3.5*std;
+      var std=Math.sqrt(Math.max(0,variance)),limit=mean+(Number.isFinite(w.sigma)?w.sigma:3.5)*std;
       return {value:value,mean:mean,std:std,limit:limit,ratio:limit>1e-12?value/limit:null};
     }
     if(sensorBasis==='train_ok_max'&&(!m.train_scores||!m.train_scores.length))return fail('정상 학습 최댓값 자료가 없습니다. HTML을 다시 내보내세요.');
@@ -378,25 +421,57 @@ _MOCK_TMPL = r"""
         r.limit=0;m.train_scores.forEach(function(row){var sum=0;indices.forEach(function(i){sum+=row[i];});r.limit=Math.max(r.limit,sum);});
         r.ratio=r.limit>1e-12?r.value/r.limit:null;
       }
-      rows.push({sensor:name,index:w.columns.indexOf(name),selected_score:r.value,train_mean:r.mean,train_std:r.std,threshold_raw:r.limit,ratio:r.ratio,score:r.ratio==null?null:Math.min(2,r.ratio),verdict:r.ratio==null?'NA':r.value>=r.limit?'NG':'OK'});
+      rows.push({sensor:name,index:w.columns.indexOf(name),sensor_weight:m.score_sensor_weight_profile&&m.score_sensor_weight_profile.weights?m.score_sensor_weight_profile.weights[j]:1,selected_score:r.value,train_mean:r.mean,train_std:r.std,threshold_raw:r.limit,ratio:r.ratio,score:r.ratio==null?null:Math.min(2,r.ratio),verdict:r.ratio==null?'NA':r.value>=r.limit?'NG':'OK'});
     });
     var total=stats(all),beforeScore=total.value,beforeRatio=total.ratio;
     var overridden=total.ratio!==null&&typeof w.override_ratio==='number'&&isFinite(w.override_ratio)&&w.override_ratio>0;
     if(overridden){total.value=total.limit*w.override_ratio;total.ratio=w.override_ratio;}
     return {score_overridden:overridden,matched_pattern:overridden?w.matched_pattern:null,override_ratio:overridden?w.override_ratio:null,selected_score_before_override:beforeScore,selected_ratio_before_override:beforeRatio,available:true,sensors:rows,process_steps:m.steps.filter(function(k){return steps.indexOf(k)>=0;}),available_steps:m.steps,available_sensors:m.sensors,
-      sigma:3.5,threshold:1,train_count:m.train_count,additive_exact_match_expected:m.additive_exact_match_expected,
+      score_sensor_weight_profile:m.score_sensor_weight_profile||null,sigma:Number.isFinite(w.sigma)?w.sigma:3.5,threshold:1,train_count:m.train_count,additive_exact_match_expected:m.additive_exact_match_expected,
       total_score:total.value,total_threshold:total.limit,total_ratio:total.ratio,applied_selection:selection};
+  }
+  function selectedScore(key,selection,sensorBasis){
+    if(sensorBasis==='train_ok_max')return diagnosticScore(key,selection,sensorBasis);
+    var w=OFF.wafers[key]||{},steps=selection&&selection.steps||w.inspection_steps,sensors=selection&&selection.sensors||w.inspection_sensors;
+    function fail(note){return {available:false,sensors:[],note:note,contribution_note:note,applied_selection:selection};}
+    if(!steps||!steps.length||!sensors||!sensors.length||steps.includes(0)||!Number.isFinite(w.inspection_threshold)||!(w.inspection_threshold>0))return fail(w.contribution_note||'검사 당시 점수·임계값 자료 없음');
+    if(steps.some(st=>!Number.isInteger(st)||st<=0)||sensors.some(name=>!w.inspection_sensors.includes(name)))return fail('유효한 스텝·센서를 선택하세요.');
+    var full=w.inspection_steps.every(st=>steps.includes(st))&&w.inspection_sensors.every(name=>sensors.includes(name));
+    var diagnostic=diagnosticScore(key,selection),rows=[],total=0,threshold=w.inspection_threshold;
+    if(w.contribution_matrix){
+      w.contribution_sensors.forEach(function(name,j){if(!sensors.includes(name))return;var value=0;w.contribution_steps.forEach(function(st,i){if(steps.includes(st))value+=w.contribution_matrix[i*w.contribution_sensors.length+j];});
+        var d=(diagnostic.sensors||[]).find(row=>row.sensor===name)||{};
+        rows.push({index:w.inspection_sensors.indexOf(name),sensor:name,score:value/threshold,ratio:value/threshold,selected_score:value,threshold_raw:threshold,diagnostic_ratio:d.ratio});total+=value;
+      });
+      if(full)total=w.inspection_score;
+    }else if(full){total=w.inspection_score;rows=diagnostic.sensors||[];}
+    else return fail(w.contribution_note||'선택 범위 기여 점수를 확인할 수 없습니다.');
+    return {available:true,contribution_sensors:rows,sensors:diagnostic.sensors||[],diagnostic_sensors:diagnostic.sensors||[],sigma:diagnostic.sigma,contribution_available:!!w.contribution_matrix,contribution_note:w.contribution_note,
+      method:w.contribution_matrix?'tcn_wafer_contribution':'tcn_original_selection',full_selection:full,
+      inspection_score:w.inspection_score,inspection_threshold:threshold,inspection_ratio:w.inspection_score/threshold,
+      total_score:total,total_threshold:threshold,total_ratio:total/threshold,process_steps:steps,
+      available_steps:w.inspection_steps,available_sensors:w.inspection_sensors,applied_selection:selection,
+      score_basis:full?'inspection_original':'selected_contribution'};
   }
   function selectedRow(w,selection){var s=selectedScore(w.date+'/'+w.wid,selection),scores={};
     (s.sensors||[]).forEach(function(r){if(r.ratio!=null)scores[r.sensor]=r.ratio;});
-    return {wid:w.wid,scores:scores,score:s.total_score,threshold:s.total_threshold,ratio:s.available?s.total_ratio:null,missing:s.available?(s.total_ratio==null?'선택 임계가 0입니다.':null):s.note};
+    return {wid:w.wid,scores:scores,full_selection:s.full_selection,score_basis:s.score_basis,score:s.total_score,threshold:s.total_threshold,ratio:s.available?s.total_ratio:null,missing:s.available?(s.total_ratio==null?'선택 임계가 0입니다.':null):s.note};
   }
 
+  function overviewModelWafers(mode){
+    if(['integrated','tcn','cylinder','step_time'].indexOf(mode)<0)return WAFERS;
+    return WAFERS.map(function(w){var p=mode==='integrated'?integratedPoint(w,false,RULE.bands):scatterModelPoint(w,mode,RULE.bands);return Object.assign({},w,{ratio:p.ratio,ratio_x:p.ratio,band:p.band,verdict:p.verdict});});
+  }
   var realFetch=window.fetch;
   window.fetch=function(url,opts){
     url=String(url); var isPost=opts&&(opts.method||'').toUpperCase()==='POST';
     try{
       if(url.indexOf('/api/status')===0) return R(CFG.status||{model_ready:true});
+      if(url.split('?')[0]==='/api/equipment-dashboard'){
+        var ids=[];if(CFG.equipment)ids.push(String(CFG.equipment));
+        WAFERS.forEach(function(w){var id=String(w.equipment||w.tool||'');if(id&&ids.indexOf(id)<0)ids.push(id);});
+        return R({slots:ids.slice(0,9).map(function(id){return {id:id,name:id};}),default_equipment:String(CFG.equipment||ids[0]||'')});
+      }
       // ★ 표시 판정 규칙(밴드·모드·임계): 내보낼 때의 설정을 그대로 돌려준다.
       //   (이게 없으면 화면이 기본값 2/3 으로 떨어져 '내가 보던 화면'과 달라진다)
       if(url.indexOf('/api/display-rule/auto')===0) return R(__ruleAuto(url));
@@ -408,11 +483,11 @@ _MOCK_TMPL = r"""
         return R(Object.assign({ntp_known:0,model_score_norm:'none'},RULE));
       }
       // ★ 산포 추세: 서버와 같은 계산을 스냅샷(WAFERS)으로 그대로 재현
-      if(url.indexOf('/api/dispersion')===0) return R(__dispersion(url));
+      if(url.indexOf('/api/dispersion')===0) return R(__dispersion(url,overviewModelWafers(q(url,'score_model','original'))));
       if(url.indexOf('/api/progress')===0)
         return R({active:false,done:0,total:0,phase:'',folder:'',bg:{active:false,done:0,total:0,phase:'대기',folder:''}});
       if(url.split('?')[0]==='/api/overview/selection'){
-        var req=JSON.parse(opts.body),query={range:req.rng,scale:req.scale,recipe:req.recipe,start:req.start,end:req.end,chambers:req.chambers,recipes:req.recipes,month_start_day:req.month_start_day};
+        var req=JSON.parse(opts.body),query={range:req.rng,scale:req.scale,recipe:req.recipe,start:req.start,end:req.end,chambers:req.chambers,recipes:req.recipes,month_start_day:req.month_start_day,equipment:req.equipment,partition_chamber:req.partition_chamber};
         var queryString=Object.keys(query).filter(function(k){return query[k]!=null;}).map(function(k){return k+'='+encodeURIComponent(query[k]);}).join('&');
         return window.fetch('/api/overview?'+queryString).then(function(r){return r.json();}).then(function(d){
           var selectedRows=[];
@@ -425,7 +500,7 @@ _MOCK_TMPL = r"""
               if(v==null){c.na++;return;}c.total++;if(v>=1)c.bad++;if(v>=RULE.bands.crit)c.crit++;else if(v>=RULE.bands.warn)c.warn++;else if(v>=1)c.caution++;
             });
             var total=0,bad=0;lane.cells.forEach(function(c){c.defectPct=c.total?Math.round(1000*c.bad/c.total)/10:0;total+=c.total;bad+=c.bad;});lane.avgDefect=total?Math.round(1000*bad/total)/10:0;
-          });d.selection={steps:req.steps,sensors:req.sensors,sigma:3.5};d.model_id=CFG.model_id;
+          });d.selection={steps:req.steps,sensors:req.sensors,score_basis:'selected_contribution'};d.model_id=CFG.model_id;
           if(req.dispersion){
             d.dispersion=__dispersion('/api/dispersion?'+queryString+'&basis=excess&include_first='+(req.include_first===false?'0':'1')+'&hold='+(req.hold?'1':'0'),selectedRows,d.bounds);
             d.dispersion.selection=d.selection;
@@ -433,7 +508,16 @@ _MOCK_TMPL = r"""
           return R(d);
         });
       }
-      if(url.indexOf('/api/overview')===0){
+      if(url.split('?')[0]==='/api/overview/revision')return R({revision:CFG.ui_build_scope||'offline'});
+      if(url.split('?')[0]==='/api/overview/options'){
+        var optionRange=q(url,'range','all'),optionStart=-Infinity,optionEnd=Infinity;
+        if(optionRange==='custom'){optionStart=+new Date(q(url,'start',''));optionEnd=+new Date(q(url,'end',''))+1000;}
+        else if(optionRange!=='all'){optionEnd=+NOW;optionStart=optionEnd-({'1h':1,'6h':6,'12h':12,'24h':24,'7d':168,'30d':720}[optionRange]||6)*3600e3;}
+        var optionRows=WAFERS.filter(function(w){var t=+_T(w.ts);return isFinite(t)&&t>=optionStart&&t<optionEnd;}),optionChambers=new Set(optionRows.map(function(w){return String(w.chamber||'').toLowerCase();}));
+        return R({model_id:CFG.model_id,chambers:['dsv1','dsv2','dsv3','dsv4','dsv5','dsv6'].filter(function(ch){return optionChambers.has(ch);}),recipes:Array.from(new Set(optionRows.map(function(w){return w.recipe;}).filter(function(r){return r&&r!=='unknown';}))).sort(),count:optionRows.length});
+      }
+      if(url.split('?')[0]==='/api/chamber-status'||url.indexOf('/api/overview')===0){
+        var scoreModel=q(url,'score_model','original'),modelWafers=overviewModelWafers(scoreModel);
         var rng=q(url,'range','7d'), scale=q(url,'scale','day'), rcp=q(url,'recipe','all');
         // ★ 체크박스 상태(chambers/recipes)를 앱과 똑같이 반영 — 없으면 유형을 해제해도
         //   히트맵만 그대로 남아 산점도와 어긋난다.
@@ -461,10 +545,13 @@ _MOCK_TMPL = r"""
         if(bounds.length>401)bounds=bounds.slice(-401);
         var count=bounds.length-1; function p(x){return String(x).padStart(2,'0');}
         var buckets=bounds.slice(0,count).map(function(bs,i){ if(scale==='month'&&+q(url,'month_start_day','1')!==1){var last=new Date(+bounds[i+1]-1000);return (bs.getMonth()+1)+'/'+bs.getDate()+'~'+(last.getMonth()+1)+'/'+last.getDate();}return scale==='month'?(bs.getFullYear()+'-'+p(bs.getMonth()+1)):(p(bs.getMonth()+1)+'-'+p(bs.getDate())); });
-        var ws=_ovNone?[]:WAFERS.filter(function(w){ return inWin(w,bounds[0],bounds[bounds.length-1])
+        var ws=_ovNone?[]:modelWafers.filter(function(w){ return inWin(w,bounds[0],bounds[bounds.length-1])
           &&(rcp==='all'||w.recipe===rcp)
           &&(_ovChSet?_ovChSet.indexOf(w.chamber)>=0:true)
           &&(_ovRcSet?_ovRcSet.indexOf(w.recipe)>=0:true); });
+        var _ovPart=String(q(url,'partition_chamber','')).toLowerCase();
+        if(_ovPart)ws=ws.filter(function(w){return String(w.chamber).toLowerCase()===_ovPart;});
+        var excludedRows=ws.filter(function(w){return w.band==='na';});ws=ws.filter(function(w){return w.band!=='na';});
         var lanes=[],chs=[];
         function _bd(w){ return w.band || (w.verdict==='NG'?'caution':'ok'); }   // 스냅샷의 등급 사용
         // server.py _chamber_level 과 동일 — 비율 기준(기본 5% / 2%), 표본 20매 미만이면
@@ -488,7 +575,7 @@ _MOCK_TMPL = r"""
           for(var i=0;i<count;i++){var s0=bounds[i],s1=bounds[i+1];
             var g=ws.filter(function(w){return _chk(w)===ch&&inWin(w,s0,s1);});
             var bad=g.filter(function(w){return w.verdict==='NG';}).length;
-            cells.push({total:g.length,bad:bad,caution:_cnt(g,'caution'),warn:_cnt(g,'warn'),crit:_cnt(g,'crit'),
+            cells.push({total:g.length,bad:bad,na:excludedRows.filter(function(w){return _chk(w)===ch&&inWin(w,s0,s1);}).length,caution:_cnt(g,'caution'),warn:_cnt(g,'warn'),crit:_cnt(g,'crit'),
               defectPct:g.length?Math.round(1000*bad/g.length)/10:0});
             ct+=g.length;cb+=bad;cw+=_cnt(g,'warn');cc+=_cnt(g,'crit');}
           lanes.push({chamber:ch,avgDefect:ct?Math.round(1000*cb/ct)/10:0,cells:cells});
@@ -502,14 +589,15 @@ _MOCK_TMPL = r"""
             caution:_cnt(_chw,'caution'),warn:cw,crit:cc});}
         // ── ★ '데이터 기준 최근 1시간' 블록 — 앱(api_overview.hour)과 동일 규칙 ──
         //   닻 = (체크박스 필터 적용된) 전체 기록의 최신 ts. 조회기간과 무관.
-        var _hrows=_ovNone?[]:WAFERS.filter(function(w){
+        var _hrows=_ovNone?[]:modelWafers.filter(function(w){
           return (_ovChSet?_ovChSet.indexOf(w.chamber)>=0:true)
               &&(_ovRcSet?_ovRcSet.indexOf(w.recipe)>=0:true); });
+        if(_ovPart)_hrows=_hrows.filter(function(w){return String(w.chamber).toLowerCase()===_ovPart;});
         var hourBlk={total:0,good:0,bad:0,caution:0,warn:0,crit:0,na:0,unassigned:0,
                      goodRate:0,badRate:0,warnRate:0,critRate:0,anchor:null};
         var hourChs=[]; var _hc={};
         ['dsv1','dsv2','dsv3','dsv4','dsv5','dsv6'].forEach(function(c){
-          _hc[c]={chamber:c,total:0,ng:0,max_ratio:0,caution:0,warn:0,crit:0,level:0}; });
+          _hc[c]={chamber:c,score_model:scoreModel,total:0,ng:0,max_ratio:0,caution:0,warn:0,crit:0,level:0}; });
         if(true){
           // ★ 벽시계(NOW) 기준 — 앱과 동일(과거 데이터는 최근 1시간에 안 잡힘)
           var _anc=NOW.getTime(), _h0=_anc-3600e3;
@@ -541,10 +629,12 @@ _MOCK_TMPL = r"""
         ['dsv1','dsv2','dsv3','dsv4','dsv5','dsv6'].forEach(function(c){
           var b2=_hc[c]; b2.level=_chLevel(b2.total,b2.ng,b2.max_ratio);
           b2.max_ratio=Math.round(b2.max_ratio*1000)/1000; hourChs.push(b2); });
+        if(_ovPart){lanes=lanes.filter(function(l){return l.chamber===_ovPart;});chs=chs.filter(function(c){return c.chamber===_ovPart;});hourChs=hourChs.filter(function(c){return c.chamber===_ovPart;});}
+        function partition(rows){var parts={};rows.forEach(function(w){var ch=_chk(w),part=parts[ch]||(parts[ch]={total:0,good:0,bad:0,na:0,caution:0,warn:0,crit:0,thr_from_history:0,unassigned:0});var band=_bd(w);if(band==='na'){part.na++;return;}part.total++;if(w.verdict==='NG')part.bad++;else part.good++;if(band==='caution'||band==='warn'||band==='crit')part[band]++;});return parts;}
         var tot=ws.length,bad=ws.filter(function(w){return w.verdict==='NG';}).length;
         var nca=_cnt(ws,'caution'),nwa=_cnt(ws,'warn'),ncr=_cnt(ws,'crit');
-        return R({range:rng,scale:scale,recipe:rcp,base:iso(bounds[0]),bounds:bounds.map(iso),count:count,now:iso(NOW),
-          summary:{total:tot,good:tot-bad,bad:bad,na:0,caution:nca,warn:nwa,crit:ncr,
+        return R({range:rng,scale:scale,recipe:rcp,score_model:scoreModel,base:iso(bounds[0]),bounds:bounds.map(iso),count:count,now:iso(NOW),
+          summary:{total:tot,good:tot-bad,bad:bad,na:excludedRows.length,caution:nca,warn:nwa,crit:ncr,
             thr_from_history:0,                            // 스냅샷은 현재 임계로 이미 판정됨
             // 격자(dsv1~6)에 자리가 없어 칸에 못 들어간 수 — 앱과 같은 기준으로 센다
             unassigned:ws.filter(function(w){
@@ -554,7 +644,7 @@ _MOCK_TMPL = r"""
             warnRate:tot?Math.round(1000*nwa/tot)/10:0,critRate:tot?Math.round(1000*ncr/tot)/10:0},
           bands:RULE.bands,
           chambers:chs,
-          hour:hourBlk, hour_chambers:hourChs,
+          hour:hourBlk, hour_chambers:hourChs,chamber_summaries:partition(ws.concat(excludedRows)),hour_summaries:partition(typeof _hws==='undefined'?[]:_hws),
           buckets:buckets,lanes:lanes,recipes:RECIPES});
       }
       if(url.indexOf('/api/wafer-list')===0){
@@ -622,6 +712,7 @@ _MOCK_TMPL = r"""
         var ws=WAFERS.filter(function(w){return (chset?chset.indexOf(w.chamber)>=0:(ch==='all'||w.chamber===ch))
           &&(rcset?rcset.indexOf(w.recipe)>=0:(rcp==='all'||w.recipe===rcp));});
         if(s2&&e2){var t0=new Date(s2),t1=new Date(e2);ws=ws.filter(function(w){return inWin(w,t0,t1);});}
+        var selectedPeriods=q(url,'periods','');if(selectedPeriods){var periods=JSON.parse(selectedPeriods);ws=ws.filter(function(w){var t=Date.parse(w.ts);return periods.some(function(r){return t>=r[0]&&t<=r[1];});});}
         ws=ws.slice().sort(function(a,b){return a.ts<b.ts?-1:1;});
         // ★ lot·lot_first 도 그대로 넘긴다 — 산점도가 'LOT 첫 장'을 흐리게 그리는 데 쓴다.
         //   (예전엔 빠져 있어 내보낸 HTML 에서만 첫 장 표시가 안 됐다)
@@ -636,8 +727,8 @@ _MOCK_TMPL = r"""
         return R({model_id:CFG.model_id,points:pts,trend:tr,n:n,n_na:0,n_est:0,na_reason:'',
           rule:RULE});
       }
-      if(url.indexOf('/api/history/range')===0){var s=q(url,'start',dstr(NOW)),e=q(url,'end',dstr(NOW));
-        return R({wafers:WAFERS.filter(function(w){return w.date>=s&&w.date<=e;})});}
+      if(url.indexOf('/api/history/range')===0){var s=q(url,'start',dstr(NOW)),e=q(url,'end',dstr(NOW)),wid=q(url,'wid',''),eq=q(url,'equipment','');
+        return R({wafers:WAFERS.filter(function(w){return w.date>=s&&w.date<=e&&(!wid||w.wafer_id===wid)&&(!eq||String(w.equipment||w.tool||'')===eq);})});}
       if(url.indexOf('/api/calendar/day/')===0){var d=url.split('/api/calendar/day/')[1].slice(0,10);
         // ★ has_archive: 상세 포함 웨이퍼(DETAIL)만 행 펼치기 가능 — 앱과 같은 동작
         return R({date:d,wafers:WAFERS.filter(function(w){return w.date===d;})
@@ -652,9 +743,10 @@ _MOCK_TMPL = r"""
       if(am){
         var date=am[1],wid=decodeURIComponent(am[2]),sub=am[3]||'',key=date+'/'+wid;
         if(sub==='/score-components'){var savedDetail=DETAIL[key];return R(savedDetail&&savedDetail.scoreComponents||(WAFERS.find(function(w){return w.date===date&&w.wafer_id===wid;})||{}).score_components||{});}
+        if(sub==='/sensors-app-score'&&q(url,'basis','')==='wafer'&&DETAIL[key]&&DETAIL[key].waferSensorContributions)return R(DETAIL[key].waferSensorContributions);
         if(sub.indexOf('/sensors-app-score')===0 && OFF.wafers[key]){
           var selection=isPost?JSON.parse(opts.body):JSON.parse(q(url,'selection','null'));
-          return R(selectedScore(key,selection));
+          return R(q(url,'basis','')==='diagnostic'?diagnosticScore(key,selection):selection||q(url,'basis','')==='wafer'?selectedScore(key,selection):diagnosticScore(key,null));
         }
         var det=DETAIL[key];
         if(!det) return R({__demo_missing__:true});     // 미포함 웨이퍼(데모 범위 밖)
@@ -686,7 +778,7 @@ _MOCK_TMPL = r"""
         return R({days:RETEN,unlimited:RETEN===0});}
       if(url.indexOf('/api/chamber-paths')===0) return R(CFG.chamber_paths||{paths:{},exists:{}});
       if(url.indexOf('/api/models')===0) return R(CFG.models||{models:[],current_dir:'',default_dir:''});
-      if(url.indexOf('/api/full-analysis/revision')===0) return R({model_id:CFG.model_id,revision:'offline:'+CFG.model_id,sensors:{input_sensors:SENSORS,recon_sensors:CFG.recon_sensors||SENSORS,io:CFG.io||[]}});
+      if(url.indexOf('/api/full-analysis/sensor-catalog')===0||url.indexOf('/api/full-analysis/revision')===0) return R({model_id:CFG.model_id,revision:'offline:'+CFG.model_id,sensors:{input_sensors:SENSORS,recon_sensors:CFG.recon_sensors||SENSORS,io:CFG.io||[]}});
       if(url.indexOf('/api/sensors')===0) return R({input_sensors:SENSORS,recon_sensors:CFG.recon_sensors||SENSORS,io:CFG.io||[]});
       // ── 데모에 없는 '설정·작업' API ──
       //   서버가 있어야 뜻이 있는 것들이다(장비 설정 읽기·폴더 탐색·LOT 채우기).
@@ -713,9 +805,6 @@ _MOCK_TMPL = r"""
       if(url.indexOf('/api/train')===0){
         if(isPost){ __demoToast('데모 모드에서는 학습을 실행할 수 없습니다'); return R({demo:true,ok:false}); }
         return R({demo:true,running:false,params:{},best:null}); }
-      if(url.indexOf('/api/rca')===0){
-        __demoToast('데모 모드에서는 RCA 를 생성할 수 없습니다 (원본 .log 가 필요합니다)');
-        return R({demo:true}); }
       if(url.indexOf('/api/scan-recipes')===0){
         __demoToast('데모 모드에서는 폴더를 훑을 수 없습니다'); return R({demo:true,recipes:[]}); }
       if(url.indexOf('/api/lot-paths')===0){
@@ -737,10 +826,22 @@ _MOCK_TMPL = r"""
       t.style.cssText='position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99999;background:#1f2937;color:#fbbf24;font-size:13px;font-weight:700;padding:9px 16px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3)';document.body.appendChild(t);}
     t.textContent=msg;t.style.opacity='1';clearTimeout(t._h);t._h=setTimeout(function(){t.style.opacity='0';},2200);}
   document.addEventListener('DOMContentLoaded',function(){
+    if(CFG.export_tabs){
+      var selected=CFG.export_tabs,labels={'overview':'오버뷰','full-analysis':'공정 단계별 분석','detail':'이상 분석','manual':'개별 검사','search':'이력 검색'};
+      document.querySelectorAll('.gnb [data-view]').forEach(function(button){if(selected.indexOf(button.dataset.view)<0){button.style.setProperty('display','none','important');button.setAttribute('aria-hidden','true');}});
+      var originalSwitch=window.switchView;
+      window.switchView=function(view){if(selected.indexOf(view)<0){__demoToast('이 HTML에 포함되지 않은 탭입니다.');return;}return originalSwitch.apply(this,arguments);};
+      if(selected.indexOf('manual')>=0&&typeof window.mtRender==='function'){
+        var manualRows=WAFERS.map(function(w){return Object.assign({},w,{ratio:w.ratio!=null?w.ratio:w.score});});
+        if(window.MT_RESULTS){var groups={};manualRows.forEach(function(w){var equipment=String(w.equipment||w.tool||CFG.equipment||'');(groups[equipment]||(groups[equipment]=[])).push(w);});Object.keys(groups).forEach(function(equipment){window.MT_RESULTS.set(equipment,{results:groups[equipment],info:'저장된 검사 결과 · 읽기전용'});});}
+        window.mtRender(manualRows);
+      }
+      window.switchView(selected[0]);
+    }
     if(!window.SEMES_EXPORT_FEATURES.detail){var tab=document.querySelector('.gnb [data-view="detail"]');if(tab)tab.style.display='none';}
     var b=document.createElement('div');
     b.style.cssText='position:fixed;top:0;left:0;right:0;z-index:9999;background:#0f766e;color:#fff;font-size:12px;font-weight:700;text-align:center;padding:4px 0';
-    b.textContent='데모(읽기전용) — 포함: 기본 화면'+(window.SEMES_EXPORT_FEATURES.scores?' · 센서/스텝 점수':'')+(window.SEMES_EXPORT_FEATURES.trends?' · 센서값 추이':'')+(window.SEMES_EXPORT_FEATURES.detail?' · 이상분석 상세':'');
+    b.textContent=CFG.export_tabs?'데모(읽기전용) — '+CFG.export_tabs.map(function(tab){return labels[tab];}).join(' · '):'데모(읽기전용) — 포함: 기본 화면'+(window.SEMES_EXPORT_FEATURES.scores?' · 센서/스텝 점수':'')+(window.SEMES_EXPORT_FEATURES.trends?' · 센서값 추이':'')+(window.SEMES_EXPORT_FEATURES.detail?' · 이상분석 상세':'');
     document.body.appendChild(b); document.body.style.paddingTop='24px';
 
     // ★ href 다운로드 링크(결과 CSV 등)는 fetch mock 이 가로챌 수 없다 — 브라우저가
@@ -796,6 +897,27 @@ def build_export_html(index_html: str, wafers: list, detail: dict, cfg: dict,
     """index.html 원문 + 스냅샷(WAFERS/DETAIL/CFG) → 단일 데모 HTML 문자열."""
     wafers, detail, cfg = SN.normalize(wafers), SN.normalize(detail), SN.normalize(cfg)
     cfg = dict(cfg)
+    tabs = normalize_export_tabs(cfg.get('export_tabs'))
+    cfg['export_tabs'] = tabs
+    index_html = _configure_export_tabs(index_html, tabs)
+    # Offline exports are snapshots of the selected equipment's Overview;
+    # equipment registration requires the live application's persistent server.
+    index_html = index_html.replace('onclick="EquipmentDashboard.openDefault()"', "onclick=\"switchView('overview')\"")
+    index_html = index_html.replace('onclick="EquipmentDashboard.openCurrent()"', "onclick=\"switchView('overview')\"")
+    index_html = re.sub(r'<div id="equipmentFavoritesPanel">[\s\S]*?</div></div>\s*', '', index_html)
+    index_html = index_html.replace('<script src="/static/overview_persistence.js"></script>', '')
+    index_html = index_html.replace('<script src="/static/equipment_dashboard.js"></script>', '')
+    index_html = index_html.replace('<link rel="stylesheet" href="/static/equipment_dashboard.css">', '')
+    index_html = re.sub(r'<button\b[^>]*\bdata-view="equipment-dashboard"[^>]*>[\s\S]*?</button>\s*', '', index_html)
+    index_html = re.sub(r'<div\b[^>]*\bid="view-equipment-dashboard"[^>]*></div>', '', index_html)
+    index_html = index_html.replace('<div class="view" id="view-overview">', '<div class="view active" id="view-overview">')
+    index_html = index_html.replace('<button data-view="overview"', '<button class="active" data-view="overview"', 1)
+    index_html = index_html.replace('<button type="button" data-view="overview"', '<button type="button" class="active" data-view="overview"', 1)
+    index_html = index_html.replace("optSyncView('equipment-dashboard');", "optSyncView('overview');")
+    index_html = re.sub(r'<section\b[^>]*id="settingsEquipmentPanel"[^>]*>[\s\S]*?</section>', '', index_html)
+    index_html = re.sub(r'<section\b[^>]*id="equipmentModelPanel"[^>]*>[\s\S]*?</section>', '', index_html)
+    index_html = re.sub(r'<section\b[^>]*id="equipmentDataPanel"[^>]*>[\s\S]*?</section>', '', index_html)
+    index_html = re.sub(r'<section class="panel" style="margin-bottom:18px"><h2>설비별 데이터 폴더</h2>[\s\S]*?<div id="equipmentDataFolders"></div></section>', '', index_html)
     script_dir = Path(static_dir) if static_dir else Path(__file__).parent / 'static'
     phase_script = script_dir / 'full_analysis.js'
     ui_source = index_html + (phase_script.read_text(encoding='utf-8') if phase_script.is_file() else '')
@@ -807,6 +929,8 @@ def build_export_html(index_html: str, wafers: list, detail: dict, cfg: dict,
         features[key] = bool(original.get(key, features["trends"]))
     features["trends"] = any(features[key] for key in ("differences", "equipment", "recipe"))
     features["scores"] = features["scores"] or features["detail"]
+    if tabs is not None:
+        features.update(export_tab_features(tabs, features['scores'], features['differences']))
     cfg["export_features"] = features
     if not features["detail"]:
         detail = {}
@@ -821,33 +945,39 @@ def build_export_html(index_html: str, wafers: list, detail: dict, cfg: dict,
             .replace("__WAFERS__", json.dumps(wafers, ensure_ascii=False))
             .replace("__DETAIL__", json.dumps(detail, ensure_ascii=False))
             .replace("__CFG__", json.dumps(cfg, ensure_ascii=False)))
-    asset_tag = '<script src="/static/full_analysis.js"></script>'
-    if asset_tag in index_html:
-        asset_root = Path(static_dir) if static_dir is not None else Path(__file__).parent / "static"
-        asset = (asset_root / "full_analysis.js").read_text(encoding="utf-8")
-        index_html = index_html.replace(asset_tag, "<script>\n" + asset.replace("</script", "<\\/script") + "\n</script>")
+    for asset_name in ('full_analysis.js',):
+        asset_tag = '<script src="/static/' + asset_name + '"></script>'
+        if asset_tag in index_html:
+            asset_root = Path(static_dir) if static_dir is not None else Path(__file__).parent / "static"
+            asset = (asset_root / asset_name).read_text(encoding="utf-8")
+            index_html = index_html.replace(asset_tag, "<script>\n" + asset.replace("</script", "<\\/script") + "\n</script>")
     idx = index_html.find("<script>")
     if idx < 0:
         raise RuntimeError("index.html 에 <script> 태그 없음")
     if cfg.get("export_manual_query"):
-        # Export-only manual queries; the live app retains its existing behavior.
-        index_html = index_html.replace(
-            'async function render(opts){',
-            "var exportQueryStarted=false;\n"
-            "async function render(opts){\n"
-            "  if(!exportQueryStarted)return;")
-        index_html = index_html.replace(
-            "  curRange='custom';",
-            "  exportQueryStarted=true;\n  curRange='custom';")
-        index_html = index_html.replace(
-            "  curRange='7d';curScale='day';",
-            "  exportQueryStarted=true;\n  curRange='7d';curScale='day';")
+        # Legacy templates need their export-only gate. Current UI shares the manual gate.
+        if "var OVERVIEW_QUERY_READY=false" not in index_html:
+            index_html = index_html.replace(
+                'async function render(opts){',
+                "var exportQueryStarted=false;\n"
+                "async function render(opts){\n"
+                "  if(!exportQueryStarted)return;")
+            index_html = index_html.replace(
+                "  curRange='custom';",
+                "  exportQueryStarted=true;\n  curRange='custom';")
+            index_html = index_html.replace(
+                "  curRange='7d';curScale='day';",
+                "  exportQueryStarted=true;\n  curRange='7d';curScale='day';")
         # With no dates selected, Query uses the original recent-seven-day range.
         # A partially filled period still uses the existing validation.
         index_html = index_html.replace(
             "  if(!sd||!ed){",
             "  if(!sd&&!ed){document.getElementById('resetFilter').click();return;}\n"
             "  if(!sd||!ed){")
+        index_html = index_html.replace(
+            "  if(!sd||!ed)return invalid(",
+            "  if(!sd&&!ed){document.getElementById('resetFilter').click();return;}\n"
+            "  if(!sd||!ed)return invalid(")
         idx = index_html.find("<script>")
     out = index_html[:idx] + mock + index_html[idx:]
     out = out.replace("<title>", "<title>[데모] ", 1)

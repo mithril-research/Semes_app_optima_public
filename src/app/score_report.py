@@ -1,5 +1,7 @@
 """Auditable wafer score reports; uses the same selection calculator as the UI."""
 import json
+from types import SimpleNamespace
+from src.score_sensor_weights import aggregate_level
 from pathlib import Path
 from src.wafer_score_override import apply_selected_override
 import numpy as np
@@ -31,10 +33,15 @@ def build_score_report(wid, archive, model_dir, history, original_context, selec
     keep = step != 0
     valid = keep if original_context.get('exclude_step_zero', True) else np.ones(len(step), bool)
     total = float(np.maximum(0, np.nan_to_num(level[valid], nan=0., posinf=0., neginf=0.)).sum())
-    denom = max(1, int(valid.sum())) if original_context.get('score_norm') in ('time', 'final') else 1
+    saved_settings = archive['meta'].get('tcn_score_settings') or {}
+    norm = saved_settings.get('score_norm', original_context.get('score_norm', 'none'))
+    denom = max(1, int(valid.sum())) if norm in ('time', 'final') else 1
+    reconstructed = aggregate_level(level[valid], SimpleNamespace(**saved_settings), int(valid.sum()), norm)
     report['original'].update(positive_error_sum=total, normalization_denominator=denom,
-                              reconstructed_raw_score=total/denom,
-                              error_definition='max(0, abs(actual - prediction) / resid_abs_limit)',
+                              reconstructed_raw_score=reconstructed,
+                              score_sensor_weight_profile=archive['meta'].get('score_sensor_weight_profile'),
+                              score_settings=saved_settings,
+                              error_definition='max(0, abs(actual - prediction) / resid_abs_limit)'+(' × sensor_weight (보관 점수에 이미 적용됨)' if archive['meta'].get('level_sensor_weighting') == 'applied' else ''),
                               precision_note='보관 오차로 재계산한 값입니다. 검사 당시 저장 점수와 저장 정밀도로 인한 차이가 있을 수 있습니다.')
     try:
         ref = reference if reference is not None else load_reference(model_dir)
@@ -46,13 +53,13 @@ def build_score_report(wid, archive, model_dir, history, original_context, selec
     for name, selection in requested.items():
         try:
             result = sensor_scores(model_dir, level, step, columns, reference=ref,
-                                   selected_steps=selection.get('steps'), selected_sensors=selection.get('sensors'))
+                                   selected_steps=selection.get('steps'), selected_sensors=selection.get('sensors'), source_meta=archive["meta"])
             result = apply_selected_override(result, dict(archive['meta'], wafer_id=wid), original_context.get('wafer_score_override'))
             chosen_steps = result['process_steps']
             chosen_sensors = [r['sensor'] for r in result['sensors']]
             sm, cm = np.isin(steps, chosen_steps), np.isin(sensors, chosen_sensors)
             values = train[:,sm,:][:,:,cm].sum(axis=(1,2))
-            matrix = score_matrix(level, step, columns, steps, sensors, meta)[sm][:,cm]
+            matrix = score_matrix(level, step, columns, steps, sensors, meta, archive["meta"])[sm][:,cm]
             ratio = result['total_ratio']
             report['selections'][name] = dict(
                 score_overridden=bool(result.get('score_overridden')),

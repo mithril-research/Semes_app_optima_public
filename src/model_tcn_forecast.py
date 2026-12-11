@@ -26,6 +26,7 @@ from .auxiliary_sensors import (auxiliary_sensor_columns, auxiliary_sensor_metad
 
 from .config import IOConfig
 from .sensor_graph import graph_adjust_abs_z
+from .score_sensor_weights import load_profile, apply_weights, aggregate_level
 from .tcn import IOTCN
 
 
@@ -557,7 +558,7 @@ class TCNForecastModel:
         if keep is not None and len(keep) == level.shape[0]:
             level = level.copy()
             level[~keep] = 0.0
-        return level
+        return apply_weights(level, getattr(self, "score_weight_profile", None), self.sensor_cols)
 
     def z_residual(self, rec) -> np.ndarray:
         signed = self.residual(rec) / self._limit_for_record(rec)
@@ -642,12 +643,7 @@ class TCNForecastModel:
         level = self.error_level(rec)
         if level.size == 0:
             return 0.0
-        level = np.nan_to_num(np.asarray(level, dtype=np.float64),
-                              nan=0.0, posinf=0.0, neginf=0.0)
-        score = float(np.maximum(0.0, level).sum())
-        if getattr(self.cfg, "score_time_avg", False) or getattr(self.cfg, "score_final_avg", False):
-            score /= max(1, int(self._score_keep_mask(rec).sum()))
-        return score
+        return aggregate_level(level, self.cfg, int(self._score_keep_mask(rec).sum()))
 
     def score_records(self, recs):
         return np.asarray([self._score_record(r) for r in recs], dtype=np.float64)
@@ -765,6 +761,7 @@ class TCNForecastModel:
                       int(m.arch["blocks"]), int(m.arch["kernel"]),
                       float(m.arch["dropout"])).to(m.device)
         m.net.load_state_dict(d["state"])
+        m.score_weight_profile = load_profile(Path(path).parent, m.sensor_cols)
         return m
 
 

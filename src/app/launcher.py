@@ -92,7 +92,7 @@ def _find_modern_browser():
 def _open_browser_when_ready(base: str):
     """서버가 응답하면 브라우저를 연다(백그라운드 스레드).
     IE 로 열려 빈 화면이 되는 것을 막기 위해 최신 브라우저를 우선 사용한다."""
-    if not _wait_ready(base + "/api/status"):
+    if not _wait_ready(base + "/api/ping-app"):
         print("[launcher] 서버가 시간 내 준비되지 않았습니다.", file=sys.stderr)
         return
     url = fresh_ui_url(base)
@@ -214,17 +214,16 @@ def main():
     if "--selftest" in sys.argv:
         _selftest()
         return
-    # 콘솔 없는(windowed) 빌드에선 stdout/stderr 가 None → 서버의 파일 로거를 먼저 켠다.
-    try:
-        from src.app.server import _setup_logging
-        _setup_logging()
-    except Exception:                                  # noqa: BLE001
-        pass
+    # A windowed build has no console; initialize streams without importing the server.
+    if sys.stdout is None or sys.stderr is None:
+        import io
+        sys.stdout = sys.stdout or io.StringIO()
+        sys.stderr = sys.stderr or io.StringIO()
     # 즉시 안내(사용자가 '멈춘 것'으로 오해하지 않도록) — flush 로 바로 출력
     print("=" * 60, flush=True)
     print(f"  {APP_TITLE}", flush=True)
     print("  프로그램을 준비하고 있습니다. 잠시만 기다려 주세요…", flush=True)
-    print("  (최초 실행은 1~2분 걸릴 수 있습니다. 창을 닫지 마세요.)", flush=True)
+    print("  모델은 설정에서 선택한 뒤 적용하기를 눌러 주세요.", flush=True)
     print("=" * 60, flush=True)
 
     # ★ 이미 떠 있는 앱이 있으면 새로 띄우지 않는다(프로세스가 쌓이지 않게).
@@ -248,18 +247,16 @@ def main():
     threading.Thread(target=_open_browser_when_ready, args=(base,),
                      daemon=True).start()
 
-    # 무거운 import(torch 등) — 여기서 수 초~수십 초 걸릴 수 있음
-    print("  엔진 로딩 중… (torch/모델)", flush=True)
+    print("  준비 화면을 여는 중…", flush=True)
     import uvicorn
-    from src.app.server import app, start_exit_watch
+    from src.app.startup_host import StartupHost
     print(f"  준비 완료. 대시보드 주소: {fresh_ui_url(base)}", flush=True)
     print("  브라우저가 자동으로 열립니다. 안 열리면 위 주소를 직접 입력하세요.", flush=True)
     print("  ※ 브라우저 창을 닫으면 프로그램도 함께 종료됩니다.", flush=True)
     # ★ 브라우저 창을 닫아도 프로세스가 남던 문제 — 화면 연결이 모두 끊기면 종료한다.
     #   검사·리포트·학습·LOT 채우기 중에는 끝날 때까지 기다린다.
     #   화면 없이 자동감시만 돌리려면 IO_KEEP_ALIVE=1 로 실행한다.
-    start_exit_watch()
-    uvicorn.run(app, host="127.0.0.1", port=port,
+    uvicorn.run(StartupHost(watch_exit=True), host="127.0.0.1", port=port,
                 log_level="warning", access_log=False)
 
 

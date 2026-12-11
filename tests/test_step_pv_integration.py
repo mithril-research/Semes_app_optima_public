@@ -248,7 +248,7 @@ def test_archive_api_returns_saved_pv_without_source(tmp_path):
     archive=tmp_path/'wafer.npz';np.savez_compressed(archive,meta_json=json.dumps(meta,allow_nan=False))
     with np.load(archive,allow_pickle=False) as z:stored=json.loads(str(z['meta_json']))
     tree=ast.parse(Path('src/app/server.py').read_text());node=next(n for n in tree.body if getattr(n,'name','')=='api_archive_score_components');node.decorator_list=[]
-    ns=dict(_load_archive=lambda *a:{'meta':stored},ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{},_auxiliary_config=lambda:{})
+    ns=dict(_load_archive_meta=lambda *a:stored,ISCORE=scoring,_WRITABLE=tmp_path,_load_app_config=lambda:{},_auxiliary_config=lambda:{})
     exec(compile(ast.Module(body=[node],type_ignores=[]),'<api>','exec'),ns)
     result=ns['api_archive_score_components']('2026-11-02','missing-original-log')
     assert result['step_time']['pv']['events']==score['pv']['events']

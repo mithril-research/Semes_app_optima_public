@@ -112,13 +112,52 @@ class InferenceTests(unittest.TestCase):
                     sensors=np.full((t,1), 5.), sensor_cols=['P%d' % ch],
                     io=np.ones((t,1)), io_cols=['IO%d' % ch], step=np.ones(t,dtype=int))
 
+    def test_chamber_global_threshold_metadata_is_not_a_recipe_map(self):
+        for ch in (1, 2):
+            path = self.models/('DSV%d' % ch)/'search_best.json'
+            doc = json.loads(path.read_text())
+            doc['best']['val']['threshold'] = dict(global_threshold=10.*ch, score_topk=0,
+                raw_error_limit_floor_ratio=1e-6, tx_before=0, tx_after=0,
+                threshold_sigma_probability=.9995347418419289,
+                threshold_sigma_probability_percent=99.95347418419288)
+            path.write_text(json.dumps(doc))
+        info = self.engine.reload()
+        self.assertTrue(info['ready'], info)
+        for ch in (1, 2):
+            engine = self.engine.for_chamber('dsv%d' % ch)
+            self.assertEqual(engine.thresholds, {})
+            self.assertEqual(engine.threshold_mode, 'global')
+            self.assertEqual(engine.threshold, 10.*ch)
+
+    def test_weighted_profile_actual_chamber_load_and_reload(self):
+        from src.score_sensor_weights import KIND
+        from src.app import integrated_scores as iscore
+        baseline = self.s._model_id()
+        old = self.engine.for_chamber('dsv1').model._score_record(self.rec(1))
+        path = self.models/'DSV1'/'score_sensor_weights.json'
+        doc = dict(version=1, kind=KIND, sensors=['P1'], default_weight=1., weights={'P1': .8}, resolved_sensor_weights={'P1': .8})
+        path.write_text(json.dumps(doc))
+        self.assertTrue(self.engine.reload()['ready'])
+        weighted = self.s._model_id()
+        self.assertNotEqual(baseline, weighted)
+        self.assertAlmostEqual(self.engine.for_chamber('dsv1').model._score_record(self.rec(1)), old*.8)
+        self.assertEqual(self.engine.for_chamber('dsv2').model.score_weight_profile['version'], 0)
+        self.assertFalse(self.s._archive_model_matches(baseline, weighted))
+        first = iscore.inference_digest(path.parent)
+        doc['weights']['P1'] = doc['resolved_sensor_weights']['P1'] = .7
+        path.write_text(json.dumps(doc))
+        self.assertNotEqual(first, iscore.inference_digest(path.parent))
+        self.assertTrue(self.engine.reload()['ready'])
+        self.assertNotEqual(weighted, self.s._model_id())
+        self.assertAlmostEqual(self.engine.for_chamber('dsv1').model._score_record(self.rec(1)), old*.7)
+
     def test_sensor_difference_batch_preserves_every_wafer_and_validates(self):
         from src.app.sensor_differences import PAIRS, difference_series
         cols = list(dict.fromkeys(name for pair in PAIRS for name in pair))
         arch = dict(actual=np.tile(np.arange(6), (7,1)), step=np.arange(1,8), meta={'sensor_cols': cols})
         req = self.s.ScatterSensorsReq(model_id=self.s._model_id(),
             wafers=[{'date': '2026-09-08', 'wid': '1_0'}, {'date': '2026-09-08', 'wid': '2_0'}])
-        with patch.object(self.s, '_history_for_current_model', return_value=[{'wafer_id':'1_0'}, {'wafer_id':'2_0'}]), \
+        with patch.object(self.s, '_current_history_wafer_ids', return_value=frozenset(['1_0','2_0'])), \
              patch.object(self.s, '_trend_summary', side_effect=[{'summary': difference_series(arch), 'meta': arch['meta']}, None]) as load:
             result = self.s.api_scatter_differences(req)
             self.assertEqual(len(result['wafers']), 2)
@@ -146,7 +185,7 @@ class InferenceTests(unittest.TestCase):
         summary = {'summary':difference_series(arch), 'meta':arch['meta']}
         req = dict(model_id=self.s._model_id(), wafers=[{'date':'2026-10-20','wid':'1_0'}])
         client = TestClient(self.s.app)
-        with patch.object(self.s, '_history_for_current_model', return_value=[{'wafer_id':'1_0'}]), \
+        with patch.object(self.s, '_current_history_wafer_ids', return_value=frozenset(['1_0'])), \
              patch.object(self.s, '_trend_summary', return_value=summary):
             for url in ('/api/scatter/differences','/api/scatter/step-times'):
                 compressed = client.post(url,json=req,headers={'Accept-Encoding':'gzip'})
@@ -225,7 +264,7 @@ class InferenceTests(unittest.TestCase):
             calls.append(set(stems))
             return recs, recs[0]['io_cols'], recs[0]['sensor_cols'], 0
         with patch.object(self.s,'load_dataset',side_effect=loader), \
-             patch.object(self.s,'_file_meta',side_effect=lambda wid: {'chamber':'dsv'+wid[0]}), \
+             patch.object(self.s,'_file_meta',side_effect=lambda wid: {'chamber':'dsv'+wid[0], 'chamber_cell':self.s._chamber_cell_tag(wid)}), \
              patch.object(self.s,'_recipe_tag',return_value='x'):
             recs, io, sensors, cov = self.s._load_aligned(data)
         self.assertEqual(calls, [{'1_0'},{'2_0'}])
@@ -289,7 +328,17 @@ class InferenceTests(unittest.TestCase):
                                     'lot_c':self.s._lot_cell_tag()}
         self.s._convert_logs_in(data,skip_stems={'1_0'})
         self.assertEqual(self.s._FILE_META['1_0']['chamber'],'dsv1')
-        self.assertEqual(self.s._FILE_META['1_0']['chamber_cell'],'C2')
+        self.assertEqual(self.s._FILE_META['1_0']['chamber_cell'],self.s._chamber_cell_tag('1_0'))
+
+    def test_trailing_number_migration_retags_existing_c2_cache(self):
+        data=self._integration_storage()
+        source=data/'1_0.log'
+        source.write_text('header\nx\ty\tDSV6 irrelevant prefix 07\nx\ty\tPMCUNIT12\n')
+        self.s._FILE_META['1_0']={'end_ts':'2026-09-08T00:12:03','chamber':'dsv6','chamber_cell':'C2',
+                                'lot_c':self.s._lot_cell_tag()}
+        self.s._convert_logs_in(data,skip_stems={'1_0'})
+        self.assertEqual(self.s._FILE_META['1_0']['chamber'],'dsv1')
+        self.assertEqual(self.s._FILE_META['1_0']['chamber_cell'],self.s._chamber_cell_tag('1_0'))
 
     def test_bundle_model_change_hides_old_history(self):
         mid=self.s._model_id()
@@ -468,11 +517,12 @@ class InferenceTests(unittest.TestCase):
             engine.wafer_score_override=dict(version=2,rules=[dict(pattern='_0',threshold_multiplier=ratio)])
         for ch,ratio in [(1,1.02),(2,1.15)]:
             wid='%d_0'%ch;engine=self.s.ENGINE.for_chamber('dsv%d'%ch)
-            detail=self.s.api_archive_app_sensor_scores('2026-09-08',wid)
-            self.assertEqual(detail['total_ratio'],ratio)
-            self.assertEqual(detail['matched_pattern'],'_0')
+            detail=self.s.api_archive_app_sensor_scores('2026-09-08',wid,basis='wafer')
+            archived=self.s._load_archive('2026-09-08',wid)['meta']
+            original=archived['score_raw']/archived['threshold_raw']
+            self.assertEqual(detail['total_ratio'],original)  # a new rule cannot rewrite an old inspection
             scatter=self.s.api_scatter_step_scores(self.s.ScatterStepScoresReq(model_id=self.s._model_id(),steps=[1],sensors=['P%d'%ch],wafers=[dict(wid=wid,date='2026-09-08')]))['wafers'][0]
-            self.assertEqual(scatter['ratio'],ratio)
+            self.assertEqual(scatter['ratio'],original)
             diagnostic=self.s.api_debug_wafer_score_override(wid)
             self.assertEqual(diagnostic['diagnostic_version'],'basename-override-v2')
             self.assertEqual(diagnostic['wafers'][0]['matched_rule']['threshold_multiplier'],ratio)
@@ -486,13 +536,14 @@ class InferenceTests(unittest.TestCase):
         before = self.s.api_archive_app_sensor_scores('2026-09-08', '1_0')
         engine.wafer_score_override = dict(patterns=['1_0'], threshold_multiplier=1.01)
         detail = self.s.api_archive_app_sensor_scores('2026-09-08', '1_0')
-        self.assertEqual(detail['total_ratio'], 1.01)
+        self.assertEqual(detail['total_ratio'], before['total_ratio'])  # diagnostics stay independent
         self.assertEqual(detail['sensors'], before['sensors'])
         req = self.s.ScatterStepScoresReq(model_id=self.s._model_id(), steps=[1], sensors=['P1'],
             wafers=[dict(wid='1_0', date='2026-09-08')])
         scatter = self.s.api_scatter_step_scores(req)['wafers'][0]
-        self.assertEqual(scatter['ratio'], 1.01)
-        self.assertEqual(scatter['scores']['P1'], before['sensors'][0]['ratio'])
+        recorded=self.s.api_archive_app_sensor_scores('2026-09-08','1_0',basis='wafer')
+        self.assertEqual(scatter['ratio'], recorded['total_ratio'])
+        self.assertEqual(scatter['scores']['P1'], recorded['sensors'][0]['ratio'])
         from src.app.score_report import build_score_report
         report = build_score_report('1_0', self.s._load_archive('2026-09-08', '1_0'),
             engine.art, {}, dict(wafer_score_override=engine.wafer_score_override))
@@ -506,9 +557,9 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(self.s.api_debug_wafer_score_override('1_0')['wafers'][0]['reason'],'basename_not_matched')
         engine.wafer_score_override = None
         self.assertEqual(self.s.api_debug_wafer_score_override('1_0')['wafers'][0]['reason'],'rule_missing')
-        self.assertEqual(self.s.api_scatter_step_scores(req)['wafers'][0]['ratio'], before['total_ratio'])
+        self.assertEqual(self.s.api_scatter_step_scores(req)['wafers'][0]['ratio'], recorded['total_ratio'])
 
-    def test_score_report_saved_without_plotting_and_matches_selection_api(self):
+    def test_score_report_saved_without_plotting_retains_diagnostic_basis(self):
         self.test_app_sensor_scores_use_chamber_reference_and_skip_step_zero()
         output=Path(self.tmp.name)/'score_reports'
         selection=dict(overview=dict(steps=[1],sensors=['P1']))
@@ -517,13 +568,15 @@ class InferenceTests(unittest.TestCase):
             report=json.loads((output/self.s._short_name('1_0')/'score_calculation.json').read_text())
         result=self.s.api_scatter_step_scores(self.s.ScatterStepScoresReq(model_id=self.s._model_id(),steps=[1],sensors=['P1'],wafers=[dict(wid='1_0',date='2026-09-08')]))['wafers'][0]
         audit=report['selections']['overview']
-        self.assertEqual(audit['ratio'],result['ratio'])
-        self.assertEqual(audit['threshold'],result['threshold'])
+        diagnostic=self.s.api_archive_app_sensor_scores('2026-09-08','1_0')
+        self.assertEqual(audit['ratio'],diagnostic['total_ratio'])
+        self.assertEqual(audit['threshold'],diagnostic['total_threshold'])
+        self.assertEqual(result['threshold'],10.)  # contribution uses inspection threshold
         self.assertEqual(self.s.REPORT['done'],1)
         self.assertFalse(self.s.REPORT['running'])
         self.assertFalse(self.s.REPORT['images_enabled'])
 
-    def test_overview_max_endpoint_keeps_detail_and_wafer_sigma(self):
+    def test_overview_max_endpoint_separates_diagnostic_and_wafer_contributions(self):
         self.test_app_sensor_scores_use_chamber_reference_and_skip_step_zero()
         for ch in (1,2):
             folder = self.models / ('DSV%d' % ch) / '18_앱점수'
@@ -543,8 +596,9 @@ class InferenceTests(unittest.TestCase):
             self.assertNotEqual(row['scores']['P%d'%ch],sensor['ratio'])
             total = self.s.api_scatter_step_scores(self.s.ScatterStepScoresReq(
                 model_id=self.s._model_id(),wafers=[items[ch-1]],steps=[1]))['wafers'][0]
-            self.assertEqual(total['ratio'],detail['total_ratio'])
-            self.assertEqual(total['scores']['P%d'%ch],sensor['ratio'])
+            decision=self.s.api_archive_app_sensor_scores('2026-09-08','%d_0'%ch,basis='wafer')
+            self.assertEqual(total['ratio'],decision['total_ratio'])
+            self.assertEqual(total['scores']['P%d'%ch],decision['sensors'][0]['ratio'])
 
     def test_selected_scores_and_overview_work_during_inspection(self):
         self.test_app_sensor_scores_use_chamber_reference_and_skip_step_zero()
@@ -566,7 +620,7 @@ class InferenceTests(unittest.TestCase):
                 self.assertEqual(result['lanes'][0]['cells'][0]['total'], 1)
                 self.assertIn('dispersion', result)
 
-    def test_scatter_step_scores_use_each_chamber_reference(self):
+    def test_scatter_step_scores_use_each_inspection_threshold(self):
         self.test_app_sensor_scores_use_chamber_reference_and_skip_step_zero()
         catalog = self.s.api_scatter_steps()
         self.assertEqual(catalog['steps'], [1])
@@ -575,7 +629,7 @@ class InferenceTests(unittest.TestCase):
         response = self.s.api_scatter_step_scores(request)
         for ch, row in zip((1,2), response['wafers']):
             self.assertIsNone(row['missing'], row)
-            self.assertEqual(row['threshold'], float(ch))
+            self.assertEqual(row['threshold'], 10.*ch)
             self.assertAlmostEqual(row['ratio'], row['scores']['P%d' % ch])
         request.sensors = ['P1']
         selected = self.s.api_scatter_step_scores(request)['wafers']
@@ -590,7 +644,7 @@ class InferenceTests(unittest.TestCase):
             self.s.api_scatter_step_scores(request)
         request.steps = [2]
         response = self.s.api_scatter_step_scores(request)
-        self.assertTrue(all(row['missing'] and row['ratio'] is None for row in response['wafers']))
+        self.assertTrue(all(row['missing'] is None and row['ratio'] == 0 for row in response['wafers']))  # absent steps have zero contribution
 
     def test_detail_score_selection_matches_overview_and_rejects_empty(self):
         self.test_app_sensor_scores_use_chamber_reference_and_skip_step_zero()

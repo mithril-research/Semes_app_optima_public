@@ -136,6 +136,7 @@ class IOConfig:
     tcn_score_max_windows_per_wafer: int = 512
 
     # Scoring and visual explanation.
+    score_agg_enabled: bool = False
     resid_agg: str = "p99"
     wafer_agg: str = "topk_mean"
     wafer_topk: int = 5

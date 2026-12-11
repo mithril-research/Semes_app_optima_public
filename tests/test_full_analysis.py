@@ -164,14 +164,15 @@ points.forEach((p,i)=>cache[JSON.stringify([p.ts.slice(0,10),p.wafer_id])]={valv
 var display={current:points,reference:points.slice(0,6),useRef:true,equipments:['EQ'],equipmentChambers:{EQ:['dsv1']},cache:cache};
 var before=JSON.stringify(cache),row=u.rowsFor(display,['S'])[0],prep=u.prepare(row,display,'mean',['process']);
 ok(!('anomalies' in prep),'full analysis does not compute average deviation');
-ok(prep.sets[0].sample.length===160&&prep.sets[0].sample.map(p=>p.wafer_id).join()===u.thin(points,160).points.map(p=>p.wafer_id).join(),'only time-based sampling is used');
-ok(prep.sets[1].sample.length===6,'reference measured values remain available');
+var analysisSet=prep.sets.find(s=>!s.ref),referenceSet=prep.sets.find(s=>s.ref);
+ok(analysisSet.sample.length===220&&analysisSet.sample.map(p=>p.wafer_id).join()===u.thin(points,320).points.map(p=>p.wafer_id).join(),'all measured wafers below the 320 limit are retained');
+ok(referenceSet.sample.length===6,'reference measured values remain available');
 ok(JSON.stringify(cache)===before,'axis and display preparation preserve measured data');
 var boundaries=[[Date.parse(points[0].ts),Date.parse(points[116].ts)],[Date.parse(points[117].ts),Date.parse(points[117].ts)],[Date.parse(points[118].ts),Date.parse(points[219].ts)]];
 ok(app.setSelection({analysis:{points:points,timeSegments:boundaries}},'first'),'three ranges transfer');
 var imported=Object.assign({},display,{selectionRanges:app.state.selection.ranges,rangeByWafer:app.state.selection.rangeByWafer}),sampled=u.prepare(u.rowsFor(imported,['S'])[0],imported,'mean',['process']);
-[0,116,117,118,219].forEach(i=>ok(sampled.sets[0].sample.includes(points[i]),'sampling retains every range endpoint including one-wafer range'));
-ok(u.selectionRangeRuns(sampled.sets[0].sample,imported.rangeByWafer).map(r=>r.number).join()==='1,2,3','all range transitions survive sampling');
+[0,116,117,118,219].forEach(i=>ok(sampled.sets.find(s=>!s.ref).sample.includes(points[i]),'sampling retains every range endpoint including one-wafer range'));
+ok(u.selectionRangeRuns(sampled.sets.find(s=>!s.ref).sample,imported.rangeByWafer).map(r=>r.number).join()==='1,2,3','all range transitions survive sampling');
 ok(u.selectionRangeRuns(points.filter((p,i)=>i<117||i>117),imported.rangeByWafer).map(r=>r.number).join()==='1,3','a chamber without a middle range keeps original range labels');
 '''
         with tempfile.TemporaryDirectory() as folder:
@@ -186,7 +187,9 @@ ok(u.selectionRangeRuns(points.filter((p,i)=>i<117||i>117),imported.rangeByWafer
         self.assertIn('id="view-full-analysis"', html)
         self.assertNotIn('src="/static/full_analysis.js"', html)
         self.assertIn('w.FullAnalysis=', html)
-        self.assertIn('전체분석 레시피 선택', html)
+        self.assertIn('공정 단계별 분석 레시피 선택', html)
+        self.assertNotIn('전체분석', html)
+        self.assertNotIn('전체 분석', html)
 
     @unittest.skipUnless(shutil.which('gjs'), 'requires SpiderMonkey')
     def test_offline_metadata_preserves_equipment_and_saved_composite(self):
@@ -266,10 +269,10 @@ ok(u.rangeSections(display)[0].display===display,'ordinary period queries keep o
 var emptyRange=u.rangeSections(Object.assign({},rangeDisplay,{selectionRanges:rangeDisplay.selectionRanges.concat([[Date.parse(points[5].ts)+1000,Date.parse(points[5].ts)+2000]])}));ok(emptyRange.length===3&&emptyRange[2].number===3&&!emptyRange[2].display.current.length,'empty intervals retain their original section number without inventing wafers');
 
 var fallback=u.rangeSections(Object.assign({},rangeDisplay,{rangeByWafer:{}}));ok(fallback[0].display.current.length===2&&fallback[1].display.current.length===2,'legacy metadata groups only existing selected wafers by their exact intervals');
-var grouped=u.prepare(u.rowsFor(rangeDisplay,['T_950'])[0],rangeDisplay,'mean',['supply']);var regions=u.plotRegions(grouped.sets[0],10,300);
+var grouped=u.prepare(u.rowsFor(rangeDisplay,['T_950'])[0],rangeDisplay,'mean',['supply']);var regions=u.plotRegions(grouped.sets.find(s=>!s.ref),10,300);
 ok(regions.length===2&&regions[0].left===10&&regions[1].left===160&&regions.every(r=>r.width===150),'same-graph range slots have aligned boundaries');
 ok(regions[0].points.length===2&&regions[1].points.length===2&&regions.every(r=>r.sample.length===2),'range regions keep both full observations and sampled membership separate');
-ok(u.plotRegions(grouped.sets[1],10,300).length===1,'REF remains a single comparison region');
+ok(u.plotRegions(grouped.sets.find(s=>s.ref),10,300).length===1,'REF remains a single comparison region');
 [2,3,5].forEach(function(count){var segment={equipment:'EQ_A'},sets=[{ref:false,segment:segment,rangeGroups:Array.from({length:count},()=>({}))},{ref:true,segment:segment}];
  [620,2000].forEach(function(available){var g=u.chartGeometry(available,1,sets,'fit'),oldAnalysis=Math.max(300,(available-82)/2);ok(Math.abs(g.widths[0]-oldAnalysis)<1e-6,'automatic layout keeps original analysis width');ok(Math.abs(g.widths[0]/count-g.widths[1])<1e-6,'every selected interval and REF have equal width');ok(Math.abs(g.width-(82+g.widths[0]+g.widths[1]))<1e-6,'total geometry accounts for narrower REF');});
  [280,620,2000].forEach(function(available){[1,4,20].forEach(function(phases){var overview=u.chartGeometry(available,phases,sets,'overview');ok(Math.abs(overview.width-available)<1e-6,'overview continues to fit the viewport');ok(Math.abs(overview.widths[0]/count-overview.widths[1])<1e-6,'overview REF equals a single interval rather than all intervals combined');});});
@@ -283,7 +286,7 @@ var replacedCache=Object.assign({},cache),firstKey=JSON.stringify([points[0].ts.
 var updatedPrep=u.prepare(rows[0],Object.assign({},display,{cache:replacedCache}),'mean',['supply','process']);ok(updatedPrep.sets[0].values.get(firstKey).process===999&&prep.sets[0].values.get(firstKey).process===10,'replaced archive summaries cannot reuse stale memoized statistics');
 
 ok(prep.sets[0].values.get(JSON.stringify([points[0].ts.slice(0,10),points[0].wafer_id])).process===10,'prepared phase values use measured summary');
-ok(!('anomalies' in prep)&&prep.sets[0].sample.length===points.length,'full analysis only prepares measured values without outlier classification');
+ok(!('anomalies' in prep)&&prep.sets.find(s=>!s.ref).sample.length===points.length,'full analysis only prepares measured values without outlier classification');
 window.FullAnalysis.saveRef({from:points[0].ts,to:points[2].ts,points:points.slice(0,3)},'model');
 ok(window.FullAnalysis.getRef().groups[0].equipment==='EQ_A','Overview selection saves REF scope');
 window.FullAnalysis.saveRef({from:points[3].ts,to:points[4].ts,points:points.slice(3,5)},'model');
@@ -297,3 +300,25 @@ window.FullAnalysis.clearRef();ok(!window.FullAnalysis.getRef()&&!storage['semes
             path.write_text(setup+helpers+module+checks+'\nvoid 0;')
             result = subprocess.run(['gjs', str(path)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+
+
+class ValveScopeRevisionTests(unittest.TestCase):
+    def test_scope_change_invalidates_browser_revision(self):
+        import ast
+        import hashlib
+        import json
+        import os
+        import threading
+        from unittest.mock import patch
+        tree = ast.parse(Path('src/app/server.py').read_text())
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'api_full_analysis_revision')
+        node.decorator_list = []
+        scope = dict(os=os, hashlib=hashlib, json=json, IDENTITY='test',
+                     _hist_index_ensure=lambda: None, _HIST_LOCK=threading.RLock(), _HIST_IDX={'epoch': 1, 'revision': 1},
+                     _model_id=lambda: 'model', _view_model_id=lambda: 'model', api_sensors=lambda: ['sensor'], _recipe_mult_sig=lambda: 'same', _score_mode=lambda: 'same')
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<revision>', 'exec'), scope)
+        with patch('src.app.sensor_differences.VALVE_PHASE_SCOPE', 'legacy_all_recorded_valves'):
+            previous = scope['api_full_analysis_revision']()
+        current = scope['api_full_analysis_revision']()
+        self.assertEqual(previous['model_id'], current['model_id'])
+        self.assertNotEqual(previous['revision'], current['revision'])

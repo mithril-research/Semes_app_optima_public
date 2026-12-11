@@ -7,21 +7,23 @@ import unittest
 class CustomOverviewWindowTests(unittest.TestCase):
     def setUp(self):
         tree = ast.parse(Path('src/app/server.py').read_text())
-        names = {'_parse_ts', '_bucket_bounds', '_range_window', 'api_overview'}
-        functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        names = {'_parse_ts', '_bucket_bounds', '_range_window', '_recent_chamber_status', 'api_overview','_overview_candidates','_overview_shared_input','_OverviewInput'}
+        functions = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
         for fn in functions:
             fn.decorator_list = []
         self.rows = [dict(wafer_id=str(i), ts=t, recipe='29a', chamber='dsv1',
                           verdict='OK', band='ok') for i, t in enumerate([
             '2026-08-31T23:59:59', '2026-09-01T00:00:00',
             '2026-09-10T23:59:59', '2026-09-11T00:00:00', '2026-09-30T12:00:00'])]
-        self.ns = dict(dt=dt, Dict=dict, Query=lambda default, **kw: default,
+        self.ns = dict(_AGG_TTL=20.,_raw_history_for_current_model=lambda:self.rows,_relive_rows=lambda rows:rows,dt=dt, Dict=dict, Query=lambda default, **kw: default,
                        _history_for_current_model=lambda: self.rows,
                        _agg_cached=lambda *args: None, _agg_store=lambda *args: args[-1],
                        _recipe_display=lambda r: r, _chamber_key=lambda r: r['chamber'],
                        _display_rule=lambda: {'bands': {}}, CHAMBERS=['dsv1'],
                        chamber_overview=lambda **kw: {'chambers': []},
                        _chamber_level=lambda *args: 0)
+        import threading,sys
+        self.ns.update(sys=sys,_indexed_history=lambda:{}, _overview_input_signature=lambda snapshot,params:params, _HIST_LOCK=threading.RLock(), _OVERVIEW_INPUT_LOCKS=(threading.RLock(),))
         exec(compile(ast.Module(body=functions, type_ignores=[]), '<overview>', 'exec'), self.ns)
 
     def test_custom_month_counts_only_requested_days(self):
@@ -57,13 +59,13 @@ class CustomOverviewWindowTests(unittest.TestCase):
         scatter = Mock(return_value={'points': self.rows})
         dispersion = Mock(return_value={})
         self.ns.update(OverviewSelectionReq=SimpleNamespace, ScatterStepScoresReq=SimpleNamespace,
-            _model_id=lambda: 'm', api_scatter=scatter, _disp_band=lambda *a: 'ok',
+            _view_model_id=lambda: 'm', api_scatter=scatter, _disp_band=lambda *a: 'ok',
             api_scatter_step_scores=lambda req: {'wafers': [dict(wid=w['wid'], ratio=.5) for w in req.wafers]},
             _dispersion_result=dispersion)
         exec(compile(ast.Module(body=[fn], type_ignores=[]), '<selection>', 'exec'), self.ns)
         result = self.ns['api_overview_selection'](SimpleNamespace(model_id='m', steps=[1], sensors=['s'],
             rng='custom', scale='month', month_start_day=1, recipe='all', start='2026-09-01T00:00:00',
-            end='2026-09-10T23:59:59', chambers='', recipes='', dispersion=True, hold=False, include_first=True))
+            end='2026-09-10T23:59:59', chambers='', recipes='', dispersion=True, hold=False, include_first=True, equipment=''))
         self.assertEqual(scatter.call_args.kwargs['end'], '2026-09-11T00:00:00')
         self.assertEqual(result['lanes'][0]['cells'][0]['total'], 2)
         self.assertEqual(len(dispersion.call_args.args[0]), 2)

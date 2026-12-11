@@ -5,6 +5,19 @@ from src.app.sensor_differences import PAIRS, difference_series, step_sensor_met
 
 
 class SensorDifferenceTests(unittest.TestCase):
+    def test_selected_summaries_preserve_exact_values_and_phase_metadata(self):
+        archive = self.archive()
+        full = difference_series(archive)
+        sensor = full['sensor_series'][0]['sensor']
+        selected = difference_series(archive, summary_sensors=[sensor])
+        self.assertEqual(selected['sensor_series'], [full['sensor_series'][0]])
+        self.assertEqual(selected['valve_phases'], full['valve_phases'])
+        self.assertEqual(selected['series'], full['series'])
+        duration_only = difference_series(archive, summary_sensors=[])
+        self.assertEqual(duration_only['sensor_series'], [])
+        self.assertEqual(duration_only['process_steps'], full['process_steps'])
+        self.assertEqual(duration_only['valve_phases'], full['valve_phases'])
+
     def test_duration_relationship_mean_and_min_use_step_measurements(self):
         archive = dict(actual=np.array([[999.], [-2.], [8.], [20.], [float('nan')]]),
                        step=np.array([0, 1, 1, 2, 3]), meta={'sensor_cols': ['P_900']})

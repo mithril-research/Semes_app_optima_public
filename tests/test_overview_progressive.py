@@ -13,11 +13,14 @@ class OverviewProgressiveTests(unittest.TestCase):
         render = source[source.index('var OVERVIEW_SCORE_ABORT='):source.index('function overviewScoreStatus(')]
         harness = r'''
 const loop = new imports.gi.GLib.MainLoop(null, false);
+// These regression scenarios explicitly submit their queries; manual gating has separate UI coverage.
+var performRender=render;render=function(opts){OVERVIEW_QUERY_READY=true;OVERVIEW_APPLIED_QUERY=overviewQueryKey();return performRender(opts);};
 var inspectionBusy=false;
 var AbortController=class {constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}};
 var OVPROG=null;
 var dispersionToggle={checked:false};
-var window={},document={getElementById:id=>id==='dispToggle'?dispersionToggle:{style:{}}};
+var window={},document={getElementById:id=>id==='dispToggle'?dispersionToggle:{style:{},classList:{contains:()=>true},setAttribute(){},removeAttribute(){}}};
+var OV=null;
 var curRange='7d',curScale='day',curRecipe='all',CHK_CH=[],CHK_RC=[];
 var monthStartMode='default',monthStartDay=13;
 var rangeConf={'7d':{label:'7 days'}},SC_SENSOR_VIEW_STATE=null;
@@ -25,14 +28,15 @@ function _chkCsv(){return '';}
 function monthStartQuery(){return '&month_start_day=1';}
 function dispFirstOn(){return true;}
 var paints=[],messages=[],pending=[];
-async function paintOverview(d,qs,id,light,status){paints.push(d.kind);messages.push(status);window._overviewPaintedQuery=qs;}
+async function paintOverview(d,qs,id,light,status){OV=d;paints.push(d.kind);messages.push(status);window._overviewPaintedQuery=qs;}
 function overviewScoreStatus(s){messages.push(s);}
+function renderChamberGrid(){} // Real card DOM behavior is covered by the browser harness.
 function pollProgress(){}
-var lastArgs=null;
+var lastArgs=null,lastOverviewUrl='';
 async function fetch(url,opts){
  if(url==='/api/progress')return {ok:true,json:async()=>({active:inspectionBusy})};
- if(url.indexOf('/api/overview?')===0)return {ok:true,json:async()=>({kind:'saved'})};
- if(url==='/api/scatter/steps')return {ok:true,json:async()=>({model_id:'m',steps:[1],sensors:['P1']})};
+ if(url.indexOf('/api/overview?')===0){lastOverviewUrl=url;return {ok:true,json:async()=>({kind:'saved'})};}
+ if(url.startsWith('/api/scatter/steps?'))return {ok:true,json:async()=>({model_id:'m',steps:[1],sensors:['P1']})};
  lastArgs=JSON.parse(opts.body);
  return await new Promise(resolve=>pending.push(resolve));
 }
@@ -84,6 +88,10 @@ async function run(){
  assert(messages[messages.length-1].indexOf('현재 화면 유지')>=0,'failure label misleading');
  pending=[];paints=[];SC_SENSOR_VIEW_STATE.original=true;await render();
  assert(pending.length===0&&paints.every(v=>v==='saved'),'original mode recalculated scores');
+ var oldGet=document.getElementById,modelSelect={value:'integrated'};document.getElementById=id=>id==='overviewScoreModel'?modelSelect:oldGet(id);
+ for(var mode of ['integrated','tcn','cylinder','step_time']){modelSelect.value=mode;paints=[];await render();assert(lastOverviewUrl.indexOf('score_model='+mode)>=0,'card model not sent to backend');assert(pending.length===0&&paints.join()==='saved','model cards incorrectly ran selected-step scoring');}
+ assert(!messages[messages.length-1],'model cards left a pending calculation label');
+
 }
 run().then(()=>loop.quit(),e=>{printerr(e.stack);imports.system.exit(1);});loop.run();
 '''

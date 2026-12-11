@@ -58,7 +58,11 @@ def artifact_digest(artifacts):
     h = hashlib.sha256(b"chamber-routing:C2:v1")  # invalidate results inferred with the former C3 routing
     for ch, spec in sorted(artifacts.items()):
         h.update(ch.encode())
-        for kind, path in [('onnx', spec.onnx), ('meta', spec.meta), ('config', spec.config)]:
+        files = [('onnx', spec.onnx), ('meta', spec.meta), ('config', spec.config)]
+        profile = spec.onnx.parent / 'score_sensor_weights.json'
+        if profile.is_file():
+            files.append(('score_sensor_weights', profile))
+        for kind, path in files:
             h.update(kind.encode())
             with path.open('rb') as f:
                 for block in iter(lambda: f.read(1024 * 1024), b''):
@@ -144,4 +148,7 @@ def canonical_artifacts(spec):
                 os.link(str(source), str(target / name))
             except OSError:
                 shutil.copy2(source, target / name)
+        profile = spec.onnx.parent / 'score_sensor_weights.json'
+        if profile.is_file():
+            shutil.copy2(profile, target / profile.name)
         yield target

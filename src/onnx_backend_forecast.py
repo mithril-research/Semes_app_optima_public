@@ -21,6 +21,7 @@ from .auxiliary_sensors import configure_auxiliary_model, validate_auxiliary_rec
 from .config import IOConfig
 from .wafer_score_override import override_from_npz
 from .sensor_graph import graph_adjust_abs_z
+from .score_sensor_weights import load_profile, apply_weights, aggregate_level
 
 
 class OnnxForecastModel:
@@ -32,6 +33,7 @@ class OnnxForecastModel:
         self.io_cols = [str(c) for c in d["io_cols"].tolist()]
         self.input_sensor_cols = [str(c) for c in d["input_sensor_cols"].tolist()]
         self.sensor_cols = [str(c) for c in d["sensor_cols"].tolist()]
+        self.score_weight_profile = load_profile(Path(onnx_path).parent, self.sensor_cols)
         self.target_indices = list(np.asarray(d["target_indices"], dtype=int))
         self.h_indices = list(np.asarray(d["h_indices"], dtype=int))
         self.n_steps_global = int(d["n_steps_global"])
@@ -635,7 +637,7 @@ class OnnxForecastModel:
         try:
             _sarr = rec.get("sensors")
             _c = rec.get("_level_cache")
-            if _c is not None and (_c[0] is _sarr):       # ★ 참조 동일성(is) — id 재사용 위험 없음
+            if _c is not None and (_c[0] is _sarr) and len(_c)>2 and _c[2]==getattr(self, 'score_weight_profile', {}).get('digest'):       # ★ 참조 동일성(is) — id 재사용 위험 없음
                 return _c[1]
         except Exception:                                # noqa: BLE001
             _sarr = None
@@ -643,9 +645,10 @@ class OnnxForecastModel:
         keep = self._score_keep_mask(rec)
         if keep is not None and len(keep) == level.shape[0]:
             level = level.copy(); level[~keep] = 0.0
+        level = apply_weights(level, getattr(self, 'score_weight_profile', None), self.sensor_cols)
         if _sarr is not None and isinstance(rec, dict):
             try:
-                rec["_level_cache"] = (_sarr, level)      # 배열 참조를 키로 보관(GC id 재사용 차단)
+                rec["_level_cache"] = (_sarr, level, getattr(self, "score_weight_profile", {}).get("digest"))      # 배열 참조를 키로 보관(GC id 재사용 차단)
             except Exception:                            # noqa: BLE001
                 pass
         return level
@@ -700,16 +703,7 @@ class OnnxForecastModel:
         level = self.error_level(rec)
         if level.size == 0:
             return 0.0
-        level = np.nan_to_num(np.asarray(level, dtype=np.float64),
-                              nan=0.0, posinf=0.0, neginf=0.0)
-        score = float(np.maximum(0.0, level).sum())
-        # ★ 학습이 --score-time-avg / --score-final-avg 로 임계를 잡았으면 같은 단위로 맞춘다.
-        #   (train_jw v0.95+ 는 누적합을 '유효 스텝 수(step≠0)'로 나눈 값으로 임계를 산정한다.
-        #    안 나누면 점수가 스텝 수만큼 커져 전 웨이퍼가 NG 가 된다. ONNX 메타엔 이 플래그가
-        #    없어 앱이 search_best.json 에서 읽어 self.score_norm 으로 주입한다.)
-        if str(getattr(self, "score_norm", "none")) in ("time", "final"):
-            score /= float(max(1, self._valid_step_count(rec)))
-        return score
+        return aggregate_level(level, self.cfg, self._valid_step_count(rec), getattr(self, 'score_norm', 'none'))
 
     def _valid_step_count(self, rec) -> int:
         """점수 계산에 실제 쓰인 구간 길이(step≠0) — 학습쪽 분모와 동일 정의."""

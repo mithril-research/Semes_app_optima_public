@@ -1,10 +1,16 @@
-"""Display-only train-normal scaling. Never modifies model decisions or archives."""
+"""Train-normal display scaling and model-specific verdicts; archived scores stay intact."""
 from __future__ import annotations
 import copy
 import hashlib
 import json
 import math
+import threading
 from pathlib import Path
+from .runtime_cache import JsonFileCache, JsonResponseCache
+
+_CONTEXT_CACHE = JsonResponseCache(max_bytes=4*1024*1024, max_entries=128)
+_CONTEXT_LOCK = threading.RLock()
+_CONTEXT_FLIGHTS = {}
 
 
 def digest(value):
@@ -89,7 +95,7 @@ def read(path):
         return {'data': {}, 'digest': 'invalid', 'reason': '정규화 파일 오류: '+str(exc)}
 
 
-def context(root, kind, threshold_mode=None):
+def _context_uncached(root, kind, threshold_mode=None):
     """Small metadata-only snapshot; no inference and no model or state writes."""
     if root is None:
         return {'reason': '모델 없음', 'digest': 'missing', 'groups': {}}
@@ -107,6 +113,67 @@ def context(root, kind, threshold_mode=None):
             'reason': doc['reason'], 'digest': doc['digest'], 'threshold_mode': threshold_mode}
 
 
+def context(root, kind, threshold_mode=None):
+    """Reuse compact metadata; every lookup still checks external file changes."""
+    if root is None:
+        return _context_uncached(root, kind, threshold_mode)
+    path = Path(root)/('golden_meta.json' if kind == 'cylinder' else 'score_scaling.json')
+    try:
+        signature = JsonFileCache.signature(path)
+        key = (kind, threshold_mode, signature)
+        hash(key)
+    except (OSError, TypeError):
+        return _context_uncached(root, kind, threshold_mode)
+    while True:
+        with _CONTEXT_LOCK:
+            cached = _CONTEXT_CACHE.get(key)
+            if cached is not None:
+                return cached
+            event = _CONTEXT_FLIGHTS.get(key)
+            if event is None:
+                event = threading.Event()
+                _CONTEXT_FLIGHTS[key] = event
+                break
+        event.wait()
+    try:
+        result = _context_uncached(root, kind, threshold_mode)
+        try:
+            if signature == JsonFileCache.signature(path):
+                _CONTEXT_CACHE.put(key, result, max_age=3600)
+        except OSError:
+            pass
+        return result
+    finally:
+        with _CONTEXT_LOCK:
+            _CONTEXT_FLIGHTS.pop(key, None)
+            event.set()
+
+
+def model_verdict(name, component, value=None):
+    """Cylinder uses its unrounded raw ratio strictly; other models retain >=1."""
+    if component.get('available') is False:
+        return None
+    if name == 'cylinder':
+        if component.get('raw_ratio_infinite') is True:
+            return 'NG'
+        raw = component.get('raw_ratio')
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+            return 'NG' if raw > 1 else 'OK'
+    # Old records without raw_ratio retain the available threshold-anchored ratio.
+    if value is None:
+        value = math.inf if component.get('ratio_infinite') else component.get('ratio')
+    if value == math.inf:
+        return 'NG'
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return None
+    return 'NG' if (value > 1 if name == 'cylinder' else value >= 1) else 'OK'
+
+
+def combined_verdict(components, values):
+    verdicts = [model_verdict(name, components.get(name) or {}, value) for name, value in values.items()]
+    return 'NG' if 'NG' in verdicts else 'OK' if 'OK' in verdicts else None
+
+
 def normalized_integrated(components):
     valid = {name: math.inf if c.get('normalized_ratio_infinite') else c['normalized_ratio']
              for name, c in components.items() if name in ('tcn', 'step_time', 'cylinder')
@@ -120,7 +187,7 @@ def normalized_integrated(components):
             'missing_models': {name: c.get('normalization_reason') or c.get('reason') or '정규화 정보 없음'
                                for name, c in components.items()
                                if name in ('tcn', 'step_time', 'cylinder') and name not in valid},
-            'score_basis': 'train_normal_normalized', 'verdict': None if value is None else 'NG' if value >= 1 else 'OK'}
+            'score_basis': 'train_normal_normalized', 'verdict': combined_verdict(components, valid)}
 
 
 def decorate(components, current, result, fresh=False):
@@ -130,6 +197,17 @@ def decorate(components, current, result, fresh=False):
     contexts = current.get('normalization', {})
     for kind in ('tcn', 'step_time', 'cylinder'):
         c = out[kind]
+        channels = c.get('channel_contributions', []) if kind == 'cylinder' else []
+        for channel in channels:
+            channel.update(normalized_ratio=None, normalized_ratio_infinite=False)
+        if kind == 'tcn' and current.get('tcn_weight_profile') is not None and not fresh:
+            saved_profile = c.get('score_sensor_weight_profile') or result.get('score_sensor_weight_profile') or {'digest': 'legacy-unit'}
+            if saved_profile.get('digest') != current['tcn_weight_profile'].get('digest'):
+                c['current_model_status'] = 'different'
+                c['current_model_reason'] = '검사 당시 저장 점수 · 현재 TCN 센서 가중치와 다름'
+                c['normalization_reason'] = c['current_model_reason']
+                # Keep saved weighted scores and saved scaling; never apply the current profile.
+                continue
         # Clear a stale display projection before any compatibility checks.
         c.update(normalized_ratio=None, normalized_ratio_infinite=False, scaling_applied=False,
                  scaling_version=None, scaling_digest=None, normalization_reason='')
@@ -191,5 +269,18 @@ def decorate(components, current, result, fresh=False):
                 c['selection_mode'] = mode
                 if kind == 'tcn':
                     c['model_identity'] = current.get('model_identity')
+        else:
+            for channel in channels:
+                raw = math.inf if channel.get('raw_ratio_infinite') else channel.get('raw_ratio')
+                try:
+                    value = scale(raw, contract, input_score)
+                except (ValueError, TypeError, KeyError, OverflowError, ZeroDivisionError):
+                    continue
+                channel.update(normalized_ratio=None if value == math.inf else value,
+                               normalized_ratio_infinite=value == math.inf)
+    for name in ('tcn', 'step_time', 'cylinder'):
+        component = out[name]
+        value = math.inf if component.get('normalized_ratio_infinite') else component.get('normalized_ratio')
+        component['verdict'] = model_verdict(name, component, value)
     out['normalized_integrated'] = normalized_integrated(out)
     return out

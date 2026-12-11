@@ -86,3 +86,39 @@ class StepTimingTests(unittest.TestCase):
                 self.assertEqual(first.attrs['step_timing'],second.attrs['step_timing'])
                 self.assertEqual(second.attrs['step_timing']['steps']['1']['seconds'],3)
                 self.assertEqual(second.attrs['step_timing']['steps']['2']['seconds'],5)
+
+
+class CompletedMissingTimingTests(unittest.TestCase):
+    def test_completed_missing_durations_do_not_search_or_read_originals(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        tree=ast.parse(Path('src/app/server.py').read_text())
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_wafer_step_timing')
+        find=Mock(side_effect=AssertionError('completed missing time searched all original folders'))
+        ns=dict(Path=Path,_find_wafer_source=find)
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'<timing>','exec'),ns)
+        for reason in ('종료 경계 없음(마지막 한 줄)','Time 누락 또는 역행'):
+            saved=dict(version=3,steps={'1':dict(seconds=5,missing=None),
+                                      'zero_end':dict(seconds=None,missing=reason)})
+            with patch('src.data._read_csv',side_effect=AssertionError('completed missing time reread CSV')):
+                for _ in range(100):
+                    result=ns['_wafer_step_timing']('w',{'meta':dict(step_timing=saved,source_path='moved-away.csv')})
+                    self.assertEqual(result,saved)
+                    self.assertIsNone(result['steps']['zero_end']['seconds'])
+        find.assert_not_called()
+
+    def test_incomplete_latest_timing_still_uses_original_repair(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import Mock
+        tree=ast.parse(Path('src/app/server.py').read_text())
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_wafer_step_timing')
+        find=Mock(return_value=None)
+        ns=dict(Path=Path,_find_wafer_source=find)
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'<timing>','exec'),ns)
+        saved=dict(version=3,steps={'1':dict(seconds=None)})
+        result=ns['_wafer_step_timing']('w',{'meta':{'step_timing':saved}})
+        find.assert_called_once_with('w')
+        self.assertIsNone(result['steps']['1']['seconds'])
+        self.assertIn('원본 없음',result['missing'])

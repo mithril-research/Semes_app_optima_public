@@ -1,0 +1,42 @@
+OPTIMA selected-sensor summary read optimization (2026-12-09)
+
+Normal selected-sensor reads now fetch summary metadata and a stored payload
+token before reading the required eight-sensor projection blocks. They no
+longer transfer/hash the full parent compressed summary on a projection hit.
+The server's selected-sensor batch uses metadata-only prefetch as well.
+All-sensor requests keep the authoritative full-summary path.
+
+Storage/compatibility
+- payload_token is added lazily on a writable database, without deleting data.
+- Inspection saves parent payload, its token and blocks in one transaction.
+- UPDATE OF payload invalidates the token through a SQLite trigger.
+- Legacy INSERT OR REPLACE writers get the empty token default.
+- Readers require both the token column and invalidation trigger before
+  trusting stored tokens. Older/copy-only schemas use the full-payload path.
+- Legacy writable summaries upgrade on access; initial reads may still load
+  the parent. Existing projections are rebuilt from the FULL parent, never
+  from a selected-sensor subset.
+- Missing/corrupt blocks or missing tokens fall back to a fresh authoritative
+  read. Read-only databases remain readable without requiring migration.
+- Archive/source signatures, copied-file content checks and summary policy
+  checks remain in effect. No extra persistent raw data or unbounded cache.
+
+Validation
+61 focused tests passed: DB/projection compatibility, metadata-only batch
+SQL, zero parent hashing on hits, legacy UPDATE/REPLACE invalidation,
+missing-trigger handling, corrupt block fallback, concurrent writes/reads,
+all-sensor fallback, real HTTP step-summary responses and analysis logic.
+
+An expanded run also encountered two pre-existing test failures, reproduced
+against 834f105 source: idle-prefetch fixture timeout (20s), and a sensor
+catalog history fixture missing _archive_history_row. These are not reported
+as passing; no application behavior was changed to accommodate them.
+
+Synthetic local SQLite comparison against 834f105 (warm filesystem):
+128 wafers, 192 sensors, 48 steps, one selected sensor, batches of 64.
+Parent payload each: 442,972 bytes.
+Parent hashes per pass: 128 -> 0; parent bytes hashed: 56,700,416 -> 0.
+Three measured runs after warm-up: median 0.3002s -> 0.1728s (~42% less).
+Includes equality assertions; excludes HTTP, browser, inference and first
+legacy migration. This is a selected-summary read measurement, not an
+operating-server end-to-end speed guarantee.

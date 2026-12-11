@@ -32,8 +32,9 @@ def config(root, mode='per_chamber'):
             '_tcn_model_aliases': ['same-model']}
 
 
-def packages(root, mode='per_chamber'):
-    leaf = 'DSV2' if mode == 'per_chamber' else '통합모델'
+def packages(root, mode='per_chamber', leaf=None):
+    if leaf is None:
+        leaf = 'DSV2' if mode == 'per_chamber' else '통합모델'
     step = root/'보조모델/스텝시간'/leaf; cylinder = root/'보조모델/실린더'/leaf
     make_step(step); make_cylinder(cylinder)
     score_file(step)
@@ -74,9 +75,9 @@ def test_tcn_recipe_and_global_contract_selection(tmp_path):
     assert normalized('per_recipe', 'A')['ratio'] == .8
 
 
-@pytest.mark.parametrize('mode,leaf', [('integrated', '통합모델'), ('per_chamber', 'DSV2')])
+@pytest.mark.parametrize('mode,leaf', [('integrated', ''), ('integrated', '통합모델'), ('per_chamber', 'DSV2')])
 def test_both_auxiliaries_follow_explicit_tcn_mode(tmp_path, monkeypatch, mode, leaf):
-    step, cyl = packages(tmp_path, mode)
+    step, cyl = packages(tmp_path, mode, leaf)
     cfg = config(tmp_path, mode)
     assert scoring.paths(tmp_path, cfg, 'DSV2') == (step, cyl)
     assert scoring.cylinder_candidates(tmp_path, cfg, 'DSV2') == [cyl]
@@ -90,6 +91,35 @@ def test_both_auxiliaries_follow_explicit_tcn_mode(tmp_path, monkeypatch, mode, 
     assert c['tcn']['ratio'] == .8  # unchanged source ratio
 
 
+def test_direct_shared_packages_take_precedence_over_legacy(tmp_path):
+    direct = packages(tmp_path, 'integrated', '')
+    packages(tmp_path, 'integrated')
+    cfg = config(tmp_path, 'integrated')
+    assert scoring.paths(tmp_path, cfg, 'DSV2') == direct
+    assert scoring.cylinder_candidates(tmp_path, cfg, 'DSV2') == [direct[1]]
+    for chamber in ('DSV1', 'DSV3', 'DSV4', 'DSV5', 'DSV6'):
+        assert scoring.paths(tmp_path, cfg, chamber) == direct
+
+
+@pytest.mark.parametrize('setting', ['config', 'environment'])
+def test_custom_shared_roots_use_direct_metadata(tmp_path, monkeypatch, setting):
+    step = tmp_path/'custom_step'; cyl = tmp_path/'custom_cylinder'
+    make_step(step); make_cylinder(cyl)
+    cfg = config(tmp_path, 'integrated')
+    if setting == 'config':
+        cfg.update(step_time_artifacts_root='custom_step', cylinder_artifacts_root='custom_cylinder')
+    else:
+        monkeypatch.setenv('IO_STEP_TIME_ARTIFACTS_ROOT', str(step))
+        monkeypatch.setenv('IO_CYLINDER_ARTIFACTS_ROOT', str(cyl))
+    assert scoring.paths(tmp_path, cfg, 'DSV2') == (step, cyl)
+
+
+def test_direct_shared_roots_do_not_replace_chamber_packages(tmp_path):
+    packages(tmp_path, 'integrated', '')
+    chamber = packages(tmp_path, 'per_chamber')
+    assert scoring.paths(tmp_path, config(tmp_path), 'DSV2') == chamber
+
+
 @pytest.mark.parametrize('mode,opposite', [('integrated', 'per_chamber'), ('per_chamber', 'integrated')])
 def test_no_opposite_mode_fallback(tmp_path, monkeypatch, mode, opposite):
     packages(tmp_path, opposite)
@@ -99,7 +129,7 @@ def test_no_opposite_mode_fallback(tmp_path, monkeypatch, mode, opposite):
                         'threshold_raw': 1, 'ratio_thr': .8}, tmp_path, cfg)
     assert not c['step_time']['available'] and not c['cylinder']['available']
     assert c['normalized_integrated']['available_models'] == ['tcn']
-    expected = '통합모델 없음' if mode == 'integrated' else 'DSV2'
+    expected = '모델 없음' if mode == 'integrated' else 'DSV2'
     assert expected in c['step_time']['reason'] and expected in c['cylinder']['reason']
 
 

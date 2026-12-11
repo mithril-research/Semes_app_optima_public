@@ -91,7 +91,7 @@ class TrendSensorBlockTests(unittest.TestCase):
                     _load_app_config=lambda:{'archive_rca_source':False},
                     _lot_of=lambda w:'lot',_end_ts_and_date=lambda w:('2026-10-19T00:00:00','2026-10-19'),
                     _valve_open_map=lambda r:({},2),_model_id=lambda:'m',_archive_path=lambda d,w:path,
-                    _archive_write_path=lambda d,w:path,
+                    _archive_write_path=lambda d,w:path,row_equipment=lambda result:'fixture',
                     _archive_queue=lambda:q,traceback=__import__('traceback'))
             exec(compile(ast.Module(body=funcs,type_ignores=[]),'<archive>','exec'),ns)
             ns['_archive_wafer'](rec,{'wafer_id':'w'})

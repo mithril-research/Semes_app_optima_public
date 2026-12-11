@@ -1,0 +1,38 @@
+OPTIMA equipment registration partial-completion recovery
+
+Registration now checkpoints a single user operation on the server:
+equipment information -> inspection model -> auxiliary paths -> final view
+invalidation and verification. The registration dialog shows completed,
+pending and failed stages. A failed operation stays open with its input.
+Reopening the dialog restores pending input and offers "이어서 저장".
+
+The journal lives in the active state directory's data/equipment_setup.json.
+It stores only setup inputs/checkpoints, at most one current plan per slot.
+No model is applied automatically at application startup. The user resumes
+explicitly. Completed settings remain applied during partial completion;
+this is resumable forward recovery, not a multi-file rollback transaction.
+
+Retry behavior:
+- Persist recovery intent before changing equipment configuration.
+- Recheck completed stages against the actual registry/model/auxiliary state.
+- Avoid re-registering/reloading an unchanged ready model on retry.
+- Correcting only an auxiliary path retains a completed model checkpoint.
+- A restarted process can restore the journal; an unloaded model is loaded
+  only when the user explicitly resumes the operation.
+- Retry registration cleanup even if the registry write succeeded before an
+  error. Finalization failures retry without discarding saved configuration.
+- Lost responses trigger a server-state check; input stays in the dialog.
+- A failed state check blocks save until retried. Legacy servers without the
+  setup API retain the previous registration protocol.
+- Reject stale retries that would overwrite a different equipment in a slot.
+- Deleted/replaced slots do not automatically restore an unrelated draft.
+- Verify all three persisted settings before reporting complete.
+
+Validation: 75 related cases, including real browser registration/settings,
+partial failure and reopen, lost responses, state-query failure and retry,
+HTTP recovery responses, journal restart, changed auxiliary input, model
+checkpoint reuse, cleanup/finalization failure, concurrent configuration
+change, stale slot ownership and initial journal-write failure.
+
+Other audit recommendations are outside this change. Existing inspection,
+scoring and selected-sensor DB optimizations are retained.

@@ -40,7 +40,7 @@ def iter_process_files(root: Path) -> list[Path]:
     return sorted(files, key=lambda path: (path.name, str(path)))
 
 
-def read_process_file(path: Path) -> pd.DataFrame:
+def read_process_file(path: Path, *, analysis_unit: str = "process_step") -> pd.DataFrame:
     if path.suffix.lower() == ".log":
         frame = pd.read_csv(path, sep="\t", low_memory=False)
     elif path.suffix.lower() == ".csv":
@@ -52,8 +52,12 @@ def read_process_file(path: Path) -> pd.DataFrame:
     if missing:
         raise ValueError(f"필수 컬럼 누락({', '.join(missing)}): {path}")
     numeric_step = pd.to_numeric(frame["ProcessStep"], errors="coerce")
-    frame = frame.loc[numeric_step.notna()].copy().reset_index(drop=True)
-    frame["ProcessStep"] = numeric_step.loc[numeric_step.notna()].astype(int).to_numpy()
+    valid = numeric_step.notna()
+    if analysis_unit == "process_stage":
+        values = numeric_step.to_numpy(np.float64)
+        valid = np.isfinite(values) & (values == np.floor(values))
+    frame = frame.loc[valid].copy().reset_index(drop=True)
+    frame["ProcessStep"] = numeric_step.loc[valid].astype(int).to_numpy()
     if frame.empty:
         raise ValueError(f"유효한 ProcessStep 행이 없습니다: {path}")
     return SN.frame(frame)
@@ -151,6 +155,81 @@ def extract_step_durations(frame: pd.DataFrame) -> tuple[dict[int, float], pd.Ti
         durations[run.step] = durations.get(run.step, 0.0) + run.duration_seconds
     durations = {step: round(value, 6) for step, value in durations.items()}
     return durations, end_timestamp
+
+
+
+PROCESS_STAGE_KEYS = ("supply", "wait", "process", "discharge")
+PROCESS_STAGE_LABELS = dict(zip(PROCESS_STAGE_KEYS, ("가압", "대기", "공정", "배출")))
+
+
+def process_stage_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep original integer-step rows, never truncate a fractional step into another step."""
+    values = pd.to_numeric(frame["ProcessStep"], errors="coerce").to_numpy(np.float64)
+    valid = np.isfinite(values) & (values == np.floor(values))
+    clean = frame.loc[valid].copy().reset_index(drop=True)
+    clean["ProcessStep"] = values[valid].astype(int)
+    return clean
+
+
+def extract_process_stage_durations(frame, step_durations=None, *, definition=None):
+    """v0.4.x features with the v0.4.2 required-valves-only stage contract."""
+    from ..sensor_differences import valve_phase_steps, VALVE_PHASE_VERSION, VALVE_PHASE_SCOPE, PHASE_VALVES
+    frame = process_stage_frame(frame)
+    definition = definition or {}
+    if definition.get("version", VALVE_PHASE_VERSION) != VALVE_PHASE_VERSION:
+        raise ValueError("지원하지 않는 공정 단계 정의 버전")
+    steps = frame["ProcessStep"].to_numpy(int)
+    positive = steps[steps > 0]
+    if not len(positive):
+        raise ValueError("유효 공정 스텝 없음")
+    order = [int(positive[0])]
+    order.extend(int(b) for a, b in zip(positive[:-1], positive[1:]) if a != b)
+    if len(order) != len(set(order)):
+        raise ValueError("동일 스텝 재등장으로 구간 경계 불명확")
+    if definition.get("valve_scope", VALVE_PHASE_SCOPE) != VALVE_PHASE_SCOPE:
+        raise ValueError("지원하지 않는 공정 단계 valve_scope: " + str(definition.get("valve_scope")))
+    source = definition.get("boundary_source", "per_wafer_valve_io")
+    if source == "manual_inclusive_ranges":
+        ranges = definition.get("manual_ranges")
+        if not isinstance(ranges, dict) or set(ranges) != set(PROCESS_STAGE_KEYS):
+            raise ValueError("사용자 공정 단계 네 범위 누락/오류")
+        stage_steps, previous_end = {}, 0
+        for key in PROCESS_STAGE_KEYS:
+            bounds = ranges[key]
+            if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+                raise ValueError("사용자 공정 단계 범위는 [시작, 끝]이어야 합니다")
+            start, end = bounds
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v) or v != int(v) for v in bounds):
+                raise ValueError("사용자 공정 단계 범위는 정수여야 합니다")
+            start, end = int(start), int(end)
+            if start <= previous_end or end < start:
+                raise ValueError("사용자 공정 단계 범위 순서/중복 오류")
+            selected = [step for step in order if start <= step <= end]
+            if len(selected) != end-start+1 or any(step != start+i for i, step in enumerate(selected)):
+                raise ValueError("사용자 공정 단계 범위 전체가 로그에 순서대로 없습니다: " + key)
+            stage_steps[key] = selected
+            previous_end = end
+        if [step for key in PROCESS_STAGE_KEYS for step in stage_steps[key]] != order:
+            raise ValueError("사용자 공정 단계 범위가 실제 공정 스텝 전체를 순서대로 덮지 않습니다")
+    elif source in ("per_wafer_valve_io", "automatic_valve_io"):
+        indices = []
+        for i, name in enumerate(frame.columns):
+            matches = re.findall(r"(?<!\d)(900\d{4})(?!\d)", str(name))
+            if len(matches) == 1 and matches[0] in PHASE_VALVES:
+                indices.append(i)
+        names = [str(frame.columns[i]) for i in indices]
+        io = frame.iloc[:, indices].apply(pd.to_numeric, errors="coerce").to_numpy(np.float64)
+        detected = valve_phase_steps({"step": steps, "rca_io": io, "meta": {"rca_io_cols": names, "interp_factor": 1}})
+        if detected["status"] != "ok":
+            raise ValueError(detected["reason"])
+        stage_steps = detected["steps"]
+        source = "automatic_valve_io"
+    else:
+        raise ValueError("지원하지 않는 공정 단계 경계 기준: " + str(source))
+    if step_durations is None:
+        step_durations, _ = extract_step_durations(frame)
+    durations = {key: round(sum(float(step_durations[step]) for step in stage_steps[key]), 6) for key in PROCESS_STAGE_KEYS}
+    return durations, stage_steps, source
 
 
 def infer_equipment(path: Path, equipment_regex: str | None = None) -> str:

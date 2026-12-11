@@ -1,0 +1,30 @@
+OPTIMA defect-card query work reduction (2026-12-09)
+
+Overview now resolves equipment, chamber, recipe and bucket date membership
+before restoring and normalizing wafer scores. It preserves latest-wafer
+deduplication, shared all/recent30 windows, inclusive custom ends, calendar
+bucket alignment and separate recent-hour status. Missing n_tp legacy
+per-timepoint estimates retain their complete-equipment fallback.
+
+Auxiliary model signatures are discovered once per equipment per request.
+The request context is released on success and failure; the next request
+checks current models again. Existing generation/configuration checks and
+byte-limited caches remain. Same-length restored subsets require identical
+input references to prevent cross-period reuse.
+
+Browser revision checks use the selected equipment. Recipe/model option
+changes preserve finished bounded bucket entries. Explicit period resets
+and changed revisions still discard invalid entries. First-time chamber
+responses still complete as a selection; progressive painting is separate.
+
+Validation: 159 focused Python regression cases; 75 related score/model
+cases; 21 browser cache checks; 11 loading/background navigation cases.
+Coverage includes 60 baseline-equivalence combinations, equipment isolation,
+model/history invalidation, live-hour boundaries and legacy length estimates.
+
+Synthetic comparison: 4,000 wafers over 200 days, requested day = 20 wafers.
+Six chamber requests: restored scores 4,000 -> 20, auxiliary status calls
+30 -> 6. Three-run unprofiled cold aggregation median: 0.5422s -> 0.0201s.
+This measures aggregation CPU work with fixture history/artifact discovery;
+it excludes HTTP, disk I/O, browser and inference. Metadata is still scanned.
+It does not predict equivalent speedups when all 4,000 wafers are in range.
